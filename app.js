@@ -16,6 +16,8 @@
 
   // ==================== Application State ====================
 
+  const initialSettings = loadSettings();
+
   const state = {
     activeView: 'dashboard',
     dashboardFilter: 'unpaid', // 'unpaid' | 'paid' | 'all'
@@ -25,11 +27,11 @@
     syncStatus: 'local', // 'local' | 'syncing' | 'ok' | 'err'
     syncMessage: '本機模式',
 
-    settings: loadSettings(),
+    settings: initialSettings,
     colleagues: loadColleagues(),
     bills: loadBills(),
 
-    draft: createEmptyDraft(),
+    draft: createEmptyDraft(initialSettings.myName),
     currentWaMessage: ''
   };
 
@@ -84,9 +86,9 @@
     localStorage.setItem(STORAGE_KEYS.BILLS, JSON.stringify(state.bills));
   }
 
-  function createEmptyDraft() {
+  function createEmptyDraft(myNameOverride) {
     const today = getTodayString();
-    const myName = (state && state.settings && state.settings.myName) ? state.settings.myName : (DEFAULT_CFG.MY_NAME || '我');
+    const myName = myNameOverride || (typeof state !== 'undefined' && state.settings && state.settings.myName) || DEFAULT_CFG.MY_NAME || '我';
     return {
       id: '',
       isEditing: false,

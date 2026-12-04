@@ -13,7 +13,54 @@
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
-<body>
+<body class="is-locked">
+  <!-- ==================== Auth Lock Screen ==================== -->
+  <section id="auth-lock-screen" class="auth-lock-screen" aria-label="登入驗證畫面">
+    <div class="auth-card">
+      <div class="auth-header">
+        <div class="auth-brand-icon" aria-hidden="true">數</div>
+        <h2 class="auth-title">飯腳數簿・私人登入</h2>
+        <p class="auth-sub">請輸入通行碼，透過 Google Apps Script 驗證後解鎖數簿</p>
+      </div>
+
+      <div id="lock-error-box" class="auth-error" role="alert"></div>
+
+      <form id="auth-lock-form" class="form-grid" novalidate>
+        <div id="lock-url-field" class="field">
+          <label for="lock-gas-url">Apps Script Web App URL（以 /exec 結尾）</label>
+          <input id="lock-gas-url" class="input" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="url" />
+        </div>
+
+        <div id="lock-url-saved-row" style="display:none; justify-content:space-between; align-items:center; font-size:12.5px; color:var(--ink-muted);">
+          <span>✓ 已記住雲端後端網址</span>
+          <button id="btn-toggle-lock-url" class="link-btn" type="button">更改網址</button>
+        </div>
+
+        <div class="field">
+          <label for="lock-passcode">私人通行碼（Passcode）</label>
+          <input id="lock-passcode" class="input" type="password" placeholder="請輸入通行碼" autocomplete="current-password" />
+        </div>
+
+        <label class="auth-remember-row">
+          <input id="lock-remember-device" type="checkbox" />
+          <span>
+            <strong>記住呢部私人裝置（下次免重輸密碼）</strong><br />
+            <span style="font-size:11.5px; color:var(--ink-muted);">公用或公司電腦請勿勾選；關閉分頁即自動登出並清除密碼。</span>
+          </span>
+        </label>
+
+        <button id="btn-unlock-app" class="btn btn-lg btn-primary btn-block" type="submit">
+          驗證並解鎖進入
+        </button>
+      </form>
+
+      <p class="auth-footer-note">
+        後端設有防暴力破解保護（連續輸錯 5 次鎖定 15 分鐘）。<br />
+        未通過驗證前不會載入或顯示任何賬目資料。
+      </p>
+    </div>
+  </section>
+
   <div class="app-shell">
     <!-- ==================== Mobile Top Bar ==================== -->
     <header class="mobile-topbar">
@@ -24,10 +71,13 @@
           <span class="brand-sub">同事食飯分賬・追數</span>
         </div>
       </div>
-      <button id="mobile-sync-btn" class="sync-pill" type="button" title="點擊從雲端同步最新紀錄">
-        <span class="sync-dot" aria-hidden="true"></span>
-        <span id="mobile-sync-label">本機模式</span>
-      </button>
+      <div class="topbar-right-actions">
+        <button id="mobile-sync-btn" class="sync-pill" type="button" title="點擊從雲端同步最新紀錄">
+          <span class="sync-dot" aria-hidden="true"></span>
+          <span id="mobile-sync-label">本機模式</span>
+        </button>
+        <button id="mobile-lock-btn" class="lock-pill-btn" type="button" title="立即鎖定畫面" aria-label="鎖定畫面">🔒</button>
+      </div>
     </header>
 
     <!-- ==================== Desktop Sidebar ==================== -->
@@ -64,6 +114,9 @@
         <button id="desktop-sync-btn" class="sync-pill" type="button" style="width:100%; justify-content:center;">
           <span class="sync-dot" aria-hidden="true"></span>
           <span id="desktop-sync-label">本機模式</span>
+        </button>
+        <button id="desktop-lock-btn" class="lock-pill-btn" type="button" style="width:100%; justify-content:center;">
+          🔒 鎖定並登出
         </button>
       </div>
     </aside>
@@ -338,6 +391,9 @@
                 <button id="btn-save-sync-settings" class="btn btn-primary" type="button" style="flex:1;">儲存並測試連線</button>
                 <button id="btn-pull-cloud" class="btn btn-secondary" type="button">立即從雲端拉取</button>
               </div>
+              <button id="btn-wipe-logout" class="btn btn-danger-ghost btn-block" type="button">
+                🔒 登出並清除此裝置所有本機資料（公用電腦用）
+              </button>
             </div>
           </div>
 

@@ -9,7 +9,9 @@
   const STORAGE_KEYS = {
     BILLS: 'lunchsplit_bills_v1',
     COLLEAGUES: 'lunchsplit_colleagues_v1',
-    SETTINGS: 'lunchsplit_settings_v1'
+    SETTINGS: 'lunchsplit_settings_v1',
+    SESSION_UNLOCKED: 'lunchsplit_session_unlocked_v1',
+    SESSION_PASSCODE: 'lunchsplit_session_passcode_v1'
   };
 
   const DEFAULT_CFG = window.APP_CONFIG || {};
@@ -26,6 +28,7 @@
     expandedHistoryBills: new Set(),
     syncStatus: 'local', // 'local' | 'syncing' | 'ok' | 'err'
     syncMessage: '本機模式',
+    isUnlocked: false,
 
     settings: initialSettings,
     colleagues: loadColleagues(),
@@ -71,6 +74,12 @@
     } catch (e) {
       saved = {};
     }
+    const rememberDevice = Boolean(saved.rememberDevice);
+    let sessionPass = '';
+    try {
+      sessionPass = sessionStorage.getItem(STORAGE_KEYS.SESSION_PASSCODE) || '';
+    } catch (e) {}
+
     const aiProvider = saved.aiProvider || DEFAULT_CFG.AI_PROVIDER || 'openrouter';
     const legacyKey = saved.geminiApiKey ?? DEFAULT_CFG.GEMINI_API_KEY ?? '';
     const aiApiKey = saved.aiApiKey ?? DEFAULT_CFG.AI_API_KEY ?? legacyKey;
@@ -79,7 +88,8 @@
 
     return {
       gasUrl: saved.gasUrl ?? DEFAULT_CFG.GAS_WEBAPP_URL ?? '',
-      passcode: saved.passcode ?? DEFAULT_CFG.PASSCODE ?? '',
+      passcode: sessionPass || (rememberDevice ? (saved.passcode || '') : '') || DEFAULT_CFG.PASSCODE || '',
+      rememberDevice,
       aiProvider,
       aiApiKey,
       aiModel,
@@ -90,7 +100,19 @@
   }
 
   function saveSettingsLocal() {
-    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(state.settings));
+    const toPersist = {
+      ...state.settings,
+      // 只有用戶明確勾選「記住呢部私人裝置」先會將密碼寫入 localStorage
+      passcode: state.settings.rememberDevice ? state.settings.passcode : ''
+    };
+    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(toPersist));
+    try {
+      if (state.settings.passcode) {
+        sessionStorage.setItem(STORAGE_KEYS.SESSION_PASSCODE, state.settings.passcode);
+      } else {
+        sessionStorage.removeItem(STORAGE_KEYS.SESSION_PASSCODE);
+      }
+    } catch (e) {}
   }
 
   function loadColleagues() {
@@ -269,7 +291,12 @@
     }
 
     if (!json.ok) {
-      throw new Error(json.message || json.error || '雲端操作失敗');
+      const err = new Error(json.message || json.error || '雲端操作失敗');
+      err.code = json.error || 'SERVER_ERROR';
+      if ((err.code === 'UNAUTHORIZED' || err.code === 'LOCKED_OUT') && state.isUnlocked) {
+        lockApp(false, err.message);
+      }
+      throw err;
     }
 
     return json;
@@ -2219,18 +2246,188 @@
       const ok = await copyTextToClipboard(state.currentWaMessage);
       showToast(ok ? '已複製追數訊息！' : '複製失敗，請手動選取文字');
     });
+
+    // Auth Lock Screen & Lock/Wipe Controls
+    document.getElementById('btn-toggle-lock-url').addEventListener('click', () => {
+      const field = document.getElementById('lock-url-field');
+      const isHidden = field.style.display === 'none';
+      field.style.display = isHidden ? 'flex' : 'none';
+      if (isHidden) document.getElementById('lock-gas-url').focus();
+    });
+
+    document.getElementById('auth-lock-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await handleUnlockSubmit();
+    });
+
+    ['mobile-lock-btn', 'desktop-lock-btn'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('click', () => {
+        lockApp(false);
+        showToast('已鎖定畫面，下次進入需重新輸入通行碼');
+      });
+    });
+
+    document.getElementById('btn-wipe-logout')?.addEventListener('click', () => {
+      const ok = window.confirm('確定登出並清除此裝置儲存嘅所有本機快取、密碼及 API Key？（Google Sheets 雲端資料完全唔受影響）');
+      if (!ok) return;
+      lockApp(true);
+      showToast('已安全登出並清除此裝置所有本機資料！', 3200);
+    });
+  }
+
+  // ==================== Auth Lock Gate ====================
+
+  function showLockError(msg) {
+    const box = document.getElementById('lock-error-box');
+    if (!box) return;
+    if (msg) {
+      box.textContent = msg;
+      box.classList.add('visible');
+    } else {
+      box.textContent = '';
+      box.classList.remove('visible');
+    }
+  }
+
+  function renderLockScreen(errorMsg = '') {
+    const hasUrl = Boolean(state.settings.gasUrl && state.settings.gasUrl.trim());
+    document.getElementById('lock-gas-url').value = state.settings.gasUrl || '';
+    document.getElementById('lock-passcode').value = '';
+    document.getElementById('lock-remember-device').checked = Boolean(state.settings.rememberDevice);
+
+    document.getElementById('lock-url-field').style.display = hasUrl ? 'none' : 'flex';
+    document.getElementById('lock-url-saved-row').style.display = hasUrl ? 'flex' : 'none';
+    showLockError(errorMsg);
+
+    setTimeout(() => {
+      const target = hasUrl ? document.getElementById('lock-passcode') : document.getElementById('lock-gas-url');
+      target?.focus();
+    }, 60);
+  }
+
+  function unlockAppUi() {
+    state.isUnlocked = true;
+    document.body.classList.remove('is-locked');
+    try {
+      sessionStorage.setItem(STORAGE_KEYS.SESSION_UNLOCKED, '1');
+      if (state.settings.passcode) {
+        sessionStorage.setItem(STORAGE_KEYS.SESSION_PASSCODE, state.settings.passcode);
+      }
+    } catch (e) {}
+    renderAll();
+  }
+
+  function lockApp(wipeLocal = false, errorMsg = '') {
+    state.isUnlocked = false;
+    document.body.classList.add('is-locked');
+    try {
+      sessionStorage.removeItem(STORAGE_KEYS.SESSION_UNLOCKED);
+      sessionStorage.removeItem(STORAGE_KEYS.SESSION_PASSCODE);
+    } catch (e) {}
+
+    if (wipeLocal) {
+      localStorage.removeItem(STORAGE_KEYS.BILLS);
+      localStorage.removeItem(STORAGE_KEYS.COLLEAGUES);
+      localStorage.removeItem(STORAGE_KEYS.SETTINGS);
+      state.bills = [];
+      state.colleagues = uniqueNames(DEFAULT_CFG.DEFAULT_COLLEAGUES || ['陳大文', '李小美', '張志明']);
+      state.settings = loadSettings();
+      state.settings.gasUrl = '';
+      state.settings.passcode = '';
+      state.settings.aiApiKey = '';
+      state.settings.rememberDevice = false;
+      state.draft = createEmptyDraft(state.settings.myName);
+    } else {
+      state.settings.rememberDevice = false;
+      state.settings.passcode = '';
+      saveSettingsLocal();
+    }
+
+    closeModals();
+    renderLockScreen(errorMsg);
+  }
+
+  async function handleUnlockSubmit() {
+    const url = document.getElementById('lock-gas-url').value.trim();
+    const passcode = document.getElementById('lock-passcode').value.trim();
+    const remember = document.getElementById('lock-remember-device').checked;
+
+    if (!url) {
+      showLockError('請先輸入你嘅 Google Apps Script Web App URL（以 /exec 結尾）。');
+      document.getElementById('lock-url-field').style.display = 'flex';
+      return;
+    }
+    if (!passcode) {
+      showLockError('請輸入私人通行碼（Passcode）。');
+      return;
+    }
+
+    const btn = document.getElementById('btn-unlock-app');
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '正在向 Google 後端驗證通行碼…';
+    showLockError('');
+
+    const prevUrl = state.settings.gasUrl;
+    const prevPass = state.settings.passcode;
+    const prevRemember = state.settings.rememberDevice;
+
+    state.settings.gasUrl = url;
+    state.settings.passcode = passcode;
+    state.settings.rememberDevice = remember;
+
+    try {
+      await gasPost('ping');
+      saveSettingsLocal();
+      unlockAppUi();
+      await syncPullFromCloud(true);
+      showToast('驗證成功，歡迎返嚟！');
+    } catch (err) {
+      state.settings.gasUrl = prevUrl || url;
+      state.settings.passcode = prevPass;
+      state.settings.rememberDevice = prevRemember;
+      showLockError(err.message || '驗證失敗，請檢查網址及通行碼');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
   }
 
   // ==================== Bootstrap ====================
 
-  function init() {
+  async function init() {
     bindEvents();
-    renderAll();
-    if (isCloudConfigured()) {
+
+    const hasSessionUnlock = (() => {
+      try {
+        return sessionStorage.getItem(STORAGE_KEYS.SESSION_UNLOCKED) === '1';
+      } catch (e) {
+        return false;
+      }
+    })();
+
+    if (hasSessionUnlock && isCloudConfigured()) {
+      unlockAppUi();
       syncPullFromCloud(true);
-    } else {
-      setSyncIndicator('local', '本機模式');
+      return;
     }
+
+    if (state.settings.rememberDevice && isCloudConfigured()) {
+      // 私人裝置自動靜默向後端核對通行碼，核對成功先會解鎖畫面
+      try {
+        await gasPost('ping');
+        unlockAppUi();
+        syncPullFromCloud(true);
+        return;
+      } catch (err) {
+        lockApp(false, err.message || '通行碼已失效，請重新輸入登入');
+        return;
+      }
+    }
+
+    // 預設鎖定畫面，必須先通過通行碼驗證先可以進入
+    document.body.classList.add('is-locked');
+    renderLockScreen();
   }
 
   init();

@@ -1,0 +1,1995 @@
+/**
+ * ============================================================================
+ * 飯腳數簿 (LunchSplit) — Frontend Application Logic
+ * ============================================================================
+ */
+(() => {
+  'use strict';
+
+  const STORAGE_KEYS = {
+    BILLS: 'lunchsplit_bills_v1',
+    COLLEAGUES: 'lunchsplit_colleagues_v1',
+    SETTINGS: 'lunchsplit_settings_v1'
+  };
+
+  const DEFAULT_CFG = window.APP_CONFIG || {};
+
+  // ==================== Application State ====================
+
+  const state = {
+    activeView: 'dashboard',
+    dashboardFilter: 'unpaid', // 'unpaid' | 'paid' | 'all'
+    historyQuery: '',
+    expandedDebtPeople: new Set(),
+    expandedHistoryBills: new Set(),
+    syncStatus: 'local', // 'local' | 'syncing' | 'ok' | 'err'
+    syncMessage: '本機模式',
+
+    settings: loadSettings(),
+    colleagues: loadColleagues(),
+    bills: loadBills(),
+
+    draft: createEmptyDraft(),
+    currentWaMessage: ''
+  };
+
+  // ==================== Storage Helpers ====================
+
+  function loadSettings() {
+    let saved = {};
+    try {
+      saved = JSON.parse(localStorage.getItem(STORAGE_KEYS.SETTINGS) || '{}');
+    } catch (e) {
+      saved = {};
+    }
+    return {
+      gasUrl: saved.gasUrl ?? DEFAULT_CFG.GAS_WEBAPP_URL ?? '',
+      passcode: saved.passcode ?? DEFAULT_CFG.PASSCODE ?? '',
+      geminiApiKey: saved.geminiApiKey ?? DEFAULT_CFG.GEMINI_API_KEY ?? '',
+      geminiModel: saved.geminiModel || DEFAULT_CFG.GEMINI_MODEL || 'gemini-2.5-flash',
+      myName: saved.myName || DEFAULT_CFG.MY_NAME || '我',
+      paymentNote: saved.paymentNote ?? DEFAULT_CFG.PAYMENT_NOTE ?? '方便嘅話可以 PayMe / FPS 過數畀我，唔該晒！🙏'
+    };
+  }
+
+  function saveSettingsLocal() {
+    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(state.settings));
+  }
+
+  function loadColleagues() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEYS.COLLEAGUES);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return uniqueNames(parsed);
+      }
+    } catch (e) {}
+    return uniqueNames(DEFAULT_CFG.DEFAULT_COLLEAGUES || ['陳大文', '李小美', '張志明']);
+  }
+
+  function saveColleaguesLocal() {
+    localStorage.setItem(STORAGE_KEYS.COLLEAGUES, JSON.stringify(state.colleagues));
+  }
+
+  function loadBills() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEYS.BILLS) || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveBillsLocal() {
+    localStorage.setItem(STORAGE_KEYS.BILLS, JSON.stringify(state.bills));
+  }
+
+  function createEmptyDraft() {
+    const today = getTodayString();
+    const myName = (state && state.settings && state.settings.myName) ? state.settings.myName : (DEFAULT_CFG.MY_NAME || '我');
+    return {
+      id: '',
+      isEditing: false,
+      restaurantName: '',
+      date: today,
+      notes: '',
+      serviceChargeRate: 10,
+      discountType: 'amount', // 'amount' | 'percent'
+      discountValue: 0,
+      scAfterDiscount: false,
+      ocrDetectedTotal: null,
+      selectedDiners: [myName],
+      items: [
+        { id: uid('item'), name: '', qty: 1, unitPrice: 0, diners: [] }
+      ],
+      receiptPreviewUrl: '',
+      receiptImagePayload: null, // { base64, mimeType, sizeKB }
+      existingReceiptUrl: '',
+      existingReceiptFileId: '',
+      existingPaidMap: {} // colleagueName -> { paid, paidAt }
+    };
+  }
+
+  // ==================== Utility Functions ====================
+
+  function uid(prefix) {
+    return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  }
+
+  function getTodayString() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function round2(n) {
+    return Math.round((Number(n || 0) + Number.EPSILON) * 100) / 100;
+  }
+
+  function formatMoney(n) {
+    const val = round2(n);
+    // 顯示精準到小數點後 1 位（若第 2 位非 0 則顯示 2 位）
+    const fixed2 = val.toFixed(2);
+    if (fixed2.endsWith('0')) {
+      return `$${val.toFixed(1)}`;
+    }
+    return `$${fixed2}`;
+  }
+
+  function uniqueNames(arr) {
+    const out = [];
+    const seen = new Set();
+    arr.forEach((n) => {
+      const s = String(n || '').trim();
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        out.push(s);
+      }
+    });
+    return out;
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function isCloudConfigured() {
+    return Boolean(state.settings.gasUrl && state.settings.gasUrl.trim() && state.settings.passcode && state.settings.passcode.trim());
+  }
+
+  let toastTimer = null;
+  function showToast(msg, duration = 2600) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      el.classList.remove('show');
+    }, duration);
+  }
+
+  function setSyncIndicator(status, label) {
+    state.syncStatus = status;
+    state.syncMessage = label;
+    const pills = [
+      { btn: document.getElementById('mobile-sync-btn'), lbl: document.getElementById('mobile-sync-label') },
+      { btn: document.getElementById('desktop-sync-btn'), lbl: document.getElementById('desktop-sync-label') }
+    ];
+    pills.forEach(({ btn, lbl }) => {
+      if (!btn || !lbl) return;
+      btn.classList.remove('cloud-ok', 'cloud-syncing', 'cloud-err');
+      if (status === 'ok') btn.classList.add('cloud-ok');
+      if (status === 'syncing') btn.classList.add('cloud-syncing');
+      if (status === 'err') btn.classList.add('cloud-err');
+      lbl.textContent = label;
+    });
+  }
+
+  // ==================== Google Apps Script API (CORS-Safe) ====================
+
+  /**
+   * 關鍵防 CORS 設定：
+   * 使用 Content-Type: text/plain;charset=utf-8 傳送 JSON 字串 + redirect: "follow"
+   * 避免瀏覽器發出 OPTIONS Preflight 導致 Apps Script 報 CORS 錯誤。
+   */
+  async function gasPost(action, extraPayload = {}) {
+    if (!isCloudConfigured()) {
+      throw new Error('尚未設定 Google Apps Script URL 或通行碼');
+    }
+
+    const bodyObj = {
+      action,
+      passcode: state.settings.passcode.trim(),
+      ...extraPayload
+    };
+
+    const response = await fetch(state.settings.gasUrl.trim(), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8'
+      },
+      body: JSON.stringify(bodyObj),
+      redirect: 'follow'
+    });
+
+    if (!response.ok) {
+      throw new Error(`HTTP 錯誤 ${response.status}`);
+    }
+
+    const text = await response.text();
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch (e) {
+      throw new Error('Apps Script 回傳格式非 JSON，請檢查部署權限是否設為「所有人 (Anyone)」');
+    }
+
+    if (!json.ok) {
+      throw new Error(json.message || json.error || '雲端操作失敗');
+    }
+
+    return json;
+  }
+
+  async function syncPullFromCloud(silent = false) {
+    if (!isCloudConfigured()) {
+      setSyncIndicator('local', '本機模式');
+      return false;
+    }
+
+    setSyncIndicator('syncing', '同步中…');
+    try {
+      const res = await gasPost('getAllData');
+      if (res.data) {
+        if (Array.isArray(res.data.bills)) {
+          state.bills = res.data.bills;
+          saveBillsLocal();
+        }
+        if (Array.isArray(res.data.colleagues) && res.data.colleagues.length > 0) {
+          state.colleagues = uniqueNames(res.data.colleagues);
+          saveColleaguesLocal();
+        }
+      }
+      setSyncIndicator('ok', '雲端已同步');
+      renderAll();
+      if (!silent) showToast('已從 Google Sheets 同步最新紀錄');
+      return true;
+    } catch (err) {
+      console.error('Cloud sync failed:', err);
+      setSyncIndicator('err', '同步失敗');
+      if (!silent) showToast(`雲端同步失敗：${err.message}`, 4000);
+      return false;
+    }
+  }
+
+  // ==================== Image Compression & Gemini Vision OCR ====================
+
+  function compressImageFile(file, maxDimension = 1400, quality = 0.78) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('讀取圖片失敗'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('無法解碼圖片檔案'));
+        img.onload = () => {
+          let { width, height } = img;
+          if (width > maxDimension || height > maxDimension) {
+            if (width >= height) {
+              height = Math.round((height * maxDimension) / width);
+              width = maxDimension;
+            } else {
+              width = Math.round((width * maxDimension) / height);
+              height = maxDimension;
+            }
+          }
+
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+
+          const mimeType = 'image/jpeg';
+          const dataUrl = canvas.toDataURL(mimeType, quality);
+          const base64 = dataUrl.split(',')[1];
+          const sizeKB = Math.round((base64.length * 3) / 4 / 1024);
+
+          resolve({ dataUrl, base64, mimeType, sizeKB });
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function callGeminiDirect(base64, mimeType) {
+    const apiKey = state.settings.geminiApiKey.trim();
+    const model = state.settings.geminiModel || 'gemini-2.5-flash';
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+    const promptText = [
+      '你係一位專精香港及亞洲餐廳收據嘅 OCR 記賬助手。請仔細分析呢張收據相片，並嚴格只輸出 JSON（不要加 markdown 代碼塊）。',
+      'JSON 結構必須如下：',
+      '{',
+      '  "restaurantName": "餐廳名稱（若睇唔清請留空字串）",',
+      '  "date": "YYYY-MM-DD（若無日期請留空字串）",',
+      '  "items": [',
+      '    { "name": "食物或飲品名稱", "qty": 1, "unitPrice": 58 }',
+      '  ],',
+      '  "serviceChargeRate": 10,',
+      '  "serviceChargeAmount": 0,',
+      '  "discountAmount": 0,',
+      '  "totalAmount": 0',
+      '}',
+      '規則：',
+      '1. 若某項寫「2 x $45 = $90」，qty 填 2，unitPrice 填 45。',
+      '2. 若有茶位費、打包費等請單獨列為一個項目。',
+      '3. 若單據有「加一」或「10% Service Charge」，serviceChargeRate 填 10；沒有則填 0。',
+      '4. discountAmount 填正數（例如減 $30 填 30）；無折扣填 0。',
+      '5. 所有金額必須為純數字（不要帶 $ 符號）。'
+    ].join('\n');
+
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: promptText },
+              {
+                inline_data: {
+                  mime_type: mimeType,
+                  data: base64
+                }
+              }
+            ]
+          }
+        ],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: 'application/json'
+        }
+      })
+    });
+
+    if (!resp.ok) {
+      const errTxt = await resp.text();
+      throw new Error(`Gemini API 錯誤 (${resp.status})：${errTxt.slice(0, 180)}`);
+    }
+
+    const data = await resp.json();
+    const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) {
+      throw new Error('Gemini 沒有回傳任何識別文字');
+    }
+
+    const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+    return JSON.parse(cleaned);
+  }
+
+  function showOcrBanner(message, { loading = false, isError = false } = {}) {
+    const banner = document.getElementById('ocr-status-banner');
+    const spinner = document.getElementById('ocr-spinner');
+    const text = document.getElementById('ocr-status-text');
+    banner.classList.add('visible');
+    banner.classList.toggle('error', isError);
+    spinner.style.display = loading ? 'inline-block' : 'none';
+    text.textContent = message;
+  }
+
+  function hideOcrBanner() {
+    document.getElementById('ocr-status-banner').classList.remove('visible');
+  }
+
+  async function handleReceiptFileSelected(file) {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('請選擇圖片檔案（JPG / PNG / HEIC）');
+      return;
+    }
+
+    try {
+      showOcrBanner('正在壓縮單據相片以加快識別及省流量…', { loading: true });
+      const compressed = await compressImageFile(file);
+      state.draft.receiptPreviewUrl = compressed.dataUrl;
+      state.draft.receiptImagePayload = {
+        base64: compressed.base64,
+        mimeType: compressed.mimeType,
+        sizeKB: compressed.sizeKB
+      };
+      renderReceiptPreview();
+      await runOcrOnDraftReceipt();
+    } catch (err) {
+      showOcrBanner(`處理圖片失敗：${err.message}`, { isError: true });
+    }
+  }
+
+  async function runOcrOnDraftReceipt() {
+    const payload = state.draft.receiptImagePayload;
+    if (!payload || !payload.base64) {
+      showToast('請先影相或上傳單據相片');
+      return;
+    }
+
+    const hasLocalKey = Boolean(state.settings.geminiApiKey && state.settings.geminiApiKey.trim());
+    const hasCloud = isCloudConfigured();
+
+    if (!hasLocalKey && !hasCloud) {
+      showOcrBanner('尚未填寫 Gemini API Key：請前往「設定與同步」輸入 API Key，或手動輸入食物項目。', { isError: true });
+      return;
+    }
+
+    showOcrBanner('Gemini Vision AI 正在分析單據（約需 3–8 秒）…', { loading: true });
+    try {
+      let parsed;
+      if (hasLocalKey) {
+        parsed = await callGeminiDirect(payload.base64, payload.mimeType);
+      } else {
+        const res = await gasPost('ocrReceipt', {
+          imageBase64: payload.base64,
+          mimeType: payload.mimeType,
+          model: state.settings.geminiModel || 'gemini-2.5-flash'
+        });
+        parsed = res.data;
+      }
+
+      applyOcrResultToDraft(parsed);
+      showOcrBanner('單據識別完成！請核對項目名稱與價錢，然後點選「邊個食咗」。');
+      showToast('AI 單據識別完成！');
+    } catch (err) {
+      console.error('OCR Error:', err);
+      showOcrBanner(`AI 識別失敗：${err.message}（你仍可手動修改或新增項目）`, { isError: true });
+    }
+  }
+
+  function applyOcrResultToDraft(ocr) {
+    if (!ocr || typeof ocr !== 'object') return;
+    if (ocr.restaurantName) state.draft.restaurantName = String(ocr.restaurantName).trim();
+    if (ocr.date && /^\d{4}-\d{2}-\d{2}$/.test(String(ocr.date))) {
+      state.draft.date = String(ocr.date);
+    }
+
+    const scRate = Number(ocr.serviceChargeRate);
+    if (!isNaN(scRate) && scRate >= 0) {
+      state.draft.serviceChargeRate = scRate;
+    }
+
+    const discAmt = Math.abs(Number(ocr.discountAmount || 0));
+    if (!isNaN(discAmt) && discAmt > 0) {
+      state.draft.discountType = 'amount';
+      state.draft.discountValue = discAmt;
+    } else {
+      state.draft.discountValue = 0;
+    }
+
+    const totalNum = Number(ocr.totalAmount);
+    state.draft.ocrDetectedTotal = !isNaN(totalNum) && totalNum > 0 ? round2(totalNum) : null;
+
+    if (Array.isArray(ocr.items) && ocr.items.length > 0) {
+      state.draft.items = ocr.items.map((it) => {
+        const qty = Math.max(1, Number(it.qty) || 1);
+        const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
+        return {
+          id: uid('item'),
+          name: String(it.name || '').trim() || '未命名食物',
+          qty,
+          unitPrice,
+          diners: []
+        };
+      });
+    }
+
+    renderBillWorkspace();
+  }
+
+  function loadSimulatedOcrReceipt() {
+    const myName = state.settings.myName || '我';
+    const sampleDiners = uniqueNames([myName, '陳大文', '李小美', '張志明']);
+    sampleDiners.forEach((n) => {
+      if (n !== myName && !state.colleagues.includes(n)) {
+        state.colleagues.push(n);
+      }
+    });
+    saveColleaguesLocal();
+
+    state.draft.restaurantName = '太興燒味餐廳（中環店）';
+    state.draft.date = getTodayString();
+    state.draft.serviceChargeRate = 10;
+    state.draft.discountType = 'amount';
+    state.draft.discountValue = 20;
+    state.draft.scAfterDiscount = false;
+    state.draft.ocrDetectedTotal = 365.0;
+    state.draft.notes = '模擬單據測試（匯豐卡滿 $300 減 $20）';
+    state.draft.selectedDiners = sampleDiners;
+    state.draft.items = [
+      { id: uid('item'), name: '燒鵝瀨粉', qty: 1, unitPrice: 72, diners: ['陳大文'] },
+      { id: uid('item'), name: '冰鎮奶茶', qty: 2, unitPrice: 24, diners: ['陳大文', myName] },
+      { id: uid('item'), name: '叉燒煎蛋飯', qty: 1, unitPrice: 66, diners: [myName] },
+      { id: uid('item'), name: '瑞士雞翼撈丁', qty: 1, unitPrice: 68, diners: ['李小美'] },
+      { id: uid('item'), name: '乾炒牛河', qty: 1, unitPrice: 74, diners: ['張志明'] },
+      { id: uid('item'), name: '郊外油菜（大）', qty: 1, unitPrice: 22, diners: sampleDiners.slice() }
+    ];
+
+    showOcrBanner('已載入模擬香港茶餐廳單據！你可以試下改價錢、點選 Share 同睇右邊/下面即時分賬。');
+    renderBillWorkspace();
+    showToast('已載入模擬單據');
+  }
+
+  // ==================== Proportional Split Math Engine ====================
+
+  function calculateDraftSummary() {
+    const d = state.draft;
+    const myName = state.settings.myName || '我';
+
+    const itemsWithTotals = d.items.map((item) => {
+      const qty = Math.max(0, Number(item.qty) || 0);
+      const unitPrice = Math.max(0, Number(item.unitPrice) || 0);
+      const lineTotal = round2(qty * unitPrice);
+      const validDiners = (item.diners || []).filter((name) => d.selectedDiners.includes(name));
+      return { ...item, qty, unitPrice, lineTotal, diners: validDiners };
+    });
+
+    const subtotal = round2(itemsWithTotals.reduce((acc, it) => acc + it.lineTotal, 0));
+
+    let discountAmount = 0;
+    const discVal = Math.max(0, Number(d.discountValue) || 0);
+    if (d.discountType === 'percent') {
+      discountAmount = round2(subtotal * (Math.min(100, discVal) / 100));
+    } else {
+      discountAmount = round2(Math.min(subtotal, discVal));
+    }
+
+    const scRate = Math.max(0, Number(d.serviceChargeRate) || 0);
+    const scBase = d.scAfterDiscount ? Math.max(0, subtotal - discountAmount) : subtotal;
+    const serviceChargeAmount = round2(scBase * (scRate / 100));
+    const totalAmount = round2(subtotal - discountAmount + serviceChargeAmount);
+
+    // 計算每人食物小計與明細清單
+    const personMap = {};
+    d.selectedDiners.forEach((name) => {
+      personMap[name] = {
+        colleagueName: name,
+        isSelf: name === myName,
+        foodSubtotal: 0,
+        itemsLines: []
+      };
+    });
+
+    let unassignedItemsCount = 0;
+    itemsWithTotals.forEach((it) => {
+      if (it.lineTotal <= 0 && !it.name.trim()) return;
+      if (it.diners.length === 0) {
+        unassignedItemsCount++;
+        return;
+      }
+      const perPersonShare = it.lineTotal / it.diners.length;
+      const shareTag = it.diners.length > 1 ? ` (${it.diners.length}人Share)` : '';
+      const qtyTag = it.qty > 1 ? ` ×${it.qty}` : '';
+
+      it.diners.forEach((name) => {
+        if (!personMap[name]) return;
+        personMap[name].foodSubtotal += perPersonShare;
+        personMap[name].itemsLines.push(`• ${it.name || '食物'}${qtyTag}${shareTag} ${formatMoney(perPersonShare)}`);
+      });
+    });
+
+    const splits = d.selectedDiners.map((name) => {
+      const p = personMap[name];
+      const foodSub = round2(p.foodSubtotal);
+      const ratio = subtotal > 0 ? p.foodSubtotal / subtotal : 0;
+      const scShare = round2(serviceChargeAmount * ratio);
+      const discShare = round2(discountAmount * ratio);
+      const finalAmt = round2(foodSub - discShare + scShare);
+
+      const prevPaid = d.existingPaidMap[name];
+      const paid = p.isSelf ? true : Boolean(prevPaid && prevPaid.paid);
+      const paidAt = p.isSelf ? new Date().toISOString() : (prevPaid?.paidAt || '');
+
+      return {
+        id: uid('split'),
+        colleagueName: name,
+        isSelf: p.isSelf,
+        foodSubtotal: foodSub,
+        serviceChargeShare: scShare,
+        discountShare: discShare,
+        finalAmount: finalAmt,
+        paid,
+        paidAt,
+        itemsSummary: p.itemsLines.join('\n')
+      };
+    });
+
+    const collectibleTotal = round2(
+      splits.filter((s) => !s.isSelf).reduce((acc, s) => acc + s.finalAmount, 0)
+    );
+
+    return {
+      itemsWithTotals,
+      subtotal,
+      serviceChargeRate: scRate,
+      serviceChargeAmount,
+      discountType: d.discountType,
+      discountValue: discVal,
+      discountAmount,
+      totalAmount,
+      collectibleTotal,
+      unassignedItemsCount,
+      splits
+    };
+  }
+
+  // ==================== Debt Aggregation & WhatsApp Generator ====================
+
+  function aggregateDebtsByColleague() {
+    const map = {};
+
+    state.bills.forEach((bill) => {
+      (bill.splits || []).forEach((sp) => {
+        if (sp.isSelf || sp.finalAmount <= 0) return;
+        const name = sp.colleagueName;
+        if (!name) return;
+
+        if (!map[name]) {
+          map[name] = {
+            colleagueName: name,
+            unpaidTotal: 0,
+            paidTotal: 0,
+            unpaidCount: 0,
+            paidCount: 0,
+            meals: []
+          };
+        }
+
+        const entry = map[name];
+        const mealObj = {
+          billId: bill.id,
+          date: bill.date || '',
+          restaurantName: bill.restaurantName || '未命名餐廳',
+          receiptUrl: bill.receiptUrl || '',
+          serviceChargeRate: bill.serviceChargeRate || 0,
+          foodSubtotal: Number(sp.foodSubtotal || 0),
+          serviceChargeShare: Number(sp.serviceChargeShare || 0),
+          discountShare: Number(sp.discountShare || 0),
+          finalAmount: Number(sp.finalAmount || 0),
+          paid: Boolean(sp.paid),
+          paidAt: sp.paidAt || '',
+          itemsSummary: sp.itemsSummary || ''
+        };
+
+        entry.meals.push(mealObj);
+        if (mealObj.paid) {
+          entry.paidTotal = round2(entry.paidTotal + mealObj.finalAmount);
+          entry.paidCount++;
+        } else {
+          entry.unpaidTotal = round2(entry.unpaidTotal + mealObj.finalAmount);
+          entry.unpaidCount++;
+        }
+      });
+    });
+
+    return Object.values(map).sort((a, b) => {
+      if (b.unpaidTotal !== a.unpaidTotal) return b.unpaidTotal - a.unpaidTotal;
+      return a.colleagueName.localeCompare(b.colleagueName, 'zh-Hant');
+    });
+  }
+
+  function buildWhatsAppMessage(personSummary, includePaid = false) {
+    const targetMeals = includePaid
+      ? personSummary.meals
+      : personSummary.meals.filter((m) => !m.paid);
+
+    const total = round2(targetMeals.reduce((acc, m) => acc + m.finalAmount, 0));
+    const lines = [
+      `Hi ${personSummary.colleagueName}，同你對下最近食飯條數 🍜`,
+      ''
+    ];
+
+    targetMeals.forEach((m) => {
+      lines.push(`📅 ${m.date}｜${m.restaurantName}`);
+      if (m.itemsSummary) {
+        lines.push(m.itemsSummary);
+      }
+      const adjParts = [];
+      if (m.serviceChargeShare > 0) adjParts.push(`加一 +${formatMoney(m.serviceChargeShare)}`);
+      if (m.discountShare > 0) adjParts.push(`折扣 -${formatMoney(m.discountShare)}`);
+      const adjNote = adjParts.length > 0 ? `（${adjParts.join('，')}）` : '';
+      lines.push(`→ 小計：${formatMoney(m.finalAmount)}${adjNote}`);
+      if (m.receiptUrl) {
+        lines.push(`🧾 單據：${m.receiptUrl}`);
+      }
+      lines.push('');
+    });
+
+    lines.push(`💰 總共：${formatMoney(total)}`);
+    if (state.settings.paymentNote && state.settings.paymentNote.trim()) {
+      lines.push(state.settings.paymentNote.trim());
+    }
+
+    return lines.join('\n');
+  }
+
+  async function copyTextToClipboard(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) {}
+
+    // Fallback for older mobile browsers / non-HTTPS local testing
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    try {
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      return true;
+    } catch (err) {
+      document.body.removeChild(ta);
+      return false;
+    }
+  }
+
+  // ==================== Mutations (Save / Toggle Paid / Delete) ====================
+
+  async function handleSaveBill() {
+    const d = state.draft;
+    const summary = calculateDraftSummary();
+
+    const nonEmptyItems = summary.itemsWithTotals.filter((it) => it.name.trim() || it.lineTotal > 0);
+    if (nonEmptyItems.length === 0) {
+      showToast('請至少輸入一項食物及價錢');
+      return;
+    }
+
+    if (summary.unassignedItemsCount > 0) {
+      const ok = window.confirm(`仲有 ${summary.unassignedItemsCount} 項食物未揀「邊個食咗」，呢幾項唔會計入任何人條數。確定照樣儲存嗎？`);
+      if (!ok) return;
+    }
+
+    const btn = document.getElementById('btn-save-bill');
+    const origText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = isCloudConfigured() ? '正在上傳單據及同步雲端…' : '儲存中…';
+
+    const billId = d.id || uid('bill');
+    const nowIso = new Date().toISOString();
+
+    const billObj = {
+      id: billId,
+      date: d.date || getTodayString(),
+      restaurantName: d.restaurantName.trim() || '未命名餐廳',
+      subtotal: summary.subtotal,
+      serviceChargeRate: summary.serviceChargeRate,
+      serviceChargeAmount: summary.serviceChargeAmount,
+      discountType: summary.discountType,
+      discountValue: summary.discountValue,
+      discountAmount: summary.discountAmount,
+      totalAmount: summary.totalAmount,
+      payerName: state.settings.myName || '我',
+      receiptUrl: d.existingReceiptUrl || '',
+      receiptFileId: d.existingReceiptFileId || '',
+      notes: d.notes.trim(),
+      createdAt: d.isEditing ? (state.bills.find((b) => b.id === billId)?.createdAt || nowIso) : nowIso,
+      updatedAt: nowIso,
+      items: nonEmptyItems.map((it) => ({
+        id: it.id,
+        name: it.name.trim() || '食物',
+        qty: it.qty,
+        unitPrice: it.unitPrice,
+        lineTotal: it.lineTotal,
+        diners: it.diners
+      })),
+      splits: summary.splits.filter((sp) => sp.foodSubtotal > 0 || sp.finalAmount > 0)
+    };
+
+    try {
+      if (isCloudConfigured()) {
+        setSyncIndicator('syncing', '上傳中…');
+        const res = await gasPost('saveBill', {
+          bill: billObj,
+          receiptImage: d.receiptImagePayload
+            ? { base64: d.receiptImagePayload.base64, mimeType: d.receiptImagePayload.mimeType }
+            : null
+        });
+        if (res.data) {
+          if (res.data.receiptUrl) billObj.receiptUrl = res.data.receiptUrl;
+          if (res.data.receiptFileId) billObj.receiptFileId = res.data.receiptFileId;
+        }
+        setSyncIndicator('ok', '雲端已同步');
+      }
+
+      // 更新本機狀態
+      const idx = state.bills.findIndex((b) => b.id === billId);
+      if (idx > -1) {
+        state.bills[idx] = billObj;
+      } else {
+        state.bills.unshift(billObj);
+      }
+      state.bills.sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || ''));
+      saveBillsLocal();
+
+      // 重設草稿並跳去追數總覽
+      state.draft = createEmptyDraft();
+      renderAll();
+      switchView('dashboard');
+      showToast(isCloudConfigured() ? '已儲存並同步到 Google Sheets + Drive！' : '已儲存到本機數簿！');
+    } catch (err) {
+      console.error('Save bill error:', err);
+      setSyncIndicator('err', '同步失敗');
+      showToast(`雲端儲存失敗：${err.message}`, 4500);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
+
+  async function toggleSingleSplitPaid(billId, colleagueName) {
+    const bill = state.bills.find((b) => b.id === billId);
+    if (!bill) return;
+    const split = (bill.splits || []).find((s) => s.colleagueName === colleagueName && !s.isSelf);
+    if (!split) return;
+
+    const nextPaid = !split.paid;
+    split.paid = nextPaid;
+    split.paidAt = nextPaid ? new Date().toISOString() : '';
+    saveBillsLocal();
+    renderAll();
+    showToast(nextPaid ? `已標記 ${colleagueName} 呢餐「已收款」` : `已改回 ${colleagueName} 呢餐「未收款」`);
+
+    if (isCloudConfigured()) {
+      setSyncIndicator('syncing', '同步狀態…');
+      try {
+        await gasPost('toggleSplitPaid', { billId, colleagueName, paid: nextPaid });
+        setSyncIndicator('ok', '雲端已同步');
+      } catch (err) {
+        setSyncIndicator('err', '同步失敗');
+        showToast(`雲端更新失敗：${err.message}`, 3500);
+      }
+    }
+  }
+
+  async function markColleagueAllPaid(colleagueName, paid) {
+    const nowIso = paid ? new Date().toISOString() : '';
+    state.bills.forEach((bill) => {
+      (bill.splits || []).forEach((sp) => {
+        if (!sp.isSelf && sp.colleagueName === colleagueName) {
+          sp.paid = paid;
+          sp.paidAt = nowIso;
+        }
+      });
+    });
+    saveBillsLocal();
+    renderAll();
+    showToast(paid ? `已將 ${colleagueName} 所有賬目標記為「已收款」` : `已重設 ${colleagueName} 為「未收款」`);
+
+    if (isCloudConfigured()) {
+      setSyncIndicator('syncing', '同步狀態…');
+      try {
+        await gasPost('markColleagueAllPaid', { colleagueName, paid });
+        setSyncIndicator('ok', '雲端已同步');
+      } catch (err) {
+        setSyncIndicator('err', '同步失敗');
+        showToast(`雲端更新失敗：${err.message}`, 3500);
+      }
+    }
+  }
+
+  async function deleteBillById(billId) {
+    const bill = state.bills.find((b) => b.id === billId);
+    if (!bill) return;
+    const ok = window.confirm(`確定要刪除「${bill.date} ${bill.restaurantName}」呢張賬單？（連同相關分賬紀錄一併刪除）`);
+    if (!ok) return;
+
+    state.bills = state.bills.filter((b) => b.id !== billId);
+    saveBillsLocal();
+    renderAll();
+    showToast('已刪除賬單');
+
+    if (isCloudConfigured()) {
+      setSyncIndicator('syncing', '刪除中…');
+      try {
+        await gasPost('deleteBill', { billId });
+        setSyncIndicator('ok', '雲端已同步');
+      } catch (err) {
+        setSyncIndicator('err', '同步失敗');
+        showToast(`雲端刪除失敗：${err.message}`, 3500);
+      }
+    }
+  }
+
+  function loadBillIntoEditor(billId) {
+    const bill = state.bills.find((b) => b.id === billId);
+    if (!bill) return;
+
+    const myName = state.settings.myName || '我';
+    const existingPaidMap = {};
+    const dinerNames = [];
+    (bill.splits || []).forEach((sp) => {
+      dinerNames.push(sp.colleagueName);
+      existingPaidMap[sp.colleagueName] = { paid: Boolean(sp.paid), paidAt: sp.paidAt || '' };
+    });
+    (bill.items || []).forEach((it) => {
+      (it.diners || []).forEach((n) => dinerNames.push(n));
+    });
+
+    state.draft = {
+      id: bill.id,
+      isEditing: true,
+      restaurantName: bill.restaurantName || '',
+      date: bill.date || getTodayString(),
+      notes: bill.notes || '',
+      serviceChargeRate: Number(bill.serviceChargeRate || 0),
+      discountType: bill.discountType || 'amount',
+      discountValue: Number(bill.discountValue || 0),
+      scAfterDiscount: false,
+      ocrDetectedTotal: Number(bill.totalAmount || 0) || null,
+      selectedDiners: uniqueNames([myName, ...dinerNames]),
+      items: (bill.items || []).map((it) => ({
+        id: it.id || uid('item'),
+        name: it.name || '',
+        qty: Number(it.qty || 1),
+        unitPrice: Number(it.unitPrice || 0),
+        diners: Array.isArray(it.diners) ? [...it.diners] : []
+      })),
+      receiptPreviewUrl: '',
+      receiptImagePayload: null,
+      existingReceiptUrl: bill.receiptUrl || '',
+      existingReceiptFileId: bill.receiptFileId || '',
+      existingPaidMap
+    };
+
+    hideOcrBanner();
+    renderBillWorkspace();
+    switchView('new-bill');
+    showToast('已載入賬單，修改完按儲存即可更新');
+  }
+
+  async function syncColleaguesToCloud() {
+    saveColleaguesLocal();
+    if (!isCloudConfigured()) return;
+    try {
+      await gasPost('saveColleagues', { colleagues: state.colleagues });
+    } catch (err) {
+      console.warn('Sync colleagues warning:', err);
+    }
+  }
+
+  function loadDemoBillsToDashboard() {
+    if (state.bills.length > 0) {
+      const ok = window.confirm('目前已有賬單紀錄，要額外加入 2 筆示範食飯紀錄嚟體驗追數總覽嗎？');
+      if (!ok) return;
+    }
+
+    const myName = state.settings.myName || '我';
+    const d1 = getTodayString();
+    const yesterday = new Date(Date.now() - 86400000 * 2).toISOString().slice(0, 10);
+
+    const demoBills = [
+      {
+        id: uid('demo_bill'),
+        date: d1,
+        restaurantName: '太興燒味餐廳',
+        subtotal: 268,
+        serviceChargeRate: 10,
+        serviceChargeAmount: 26.8,
+        discountType: 'amount',
+        discountValue: 0,
+        discountAmount: 0,
+        totalAmount: 294.8,
+        payerName: myName,
+        receiptUrl: '',
+        receiptFileId: '',
+        notes: '午市同事飯局（示範資料）',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        items: [
+          { id: uid('i'), name: '燒鵝瀨粉', qty: 1, unitPrice: 72, lineTotal: 72, diners: ['陳大文'] },
+          { id: uid('i'), name: '凍奶茶', qty: 1, unitPrice: 24, lineTotal: 24, diners: ['陳大文'] },
+          { id: uid('i'), name: '叉燒油雞飯', qty: 1, unitPrice: 68, lineTotal: 68, diners: ['李小美'] },
+          { id: uid('i'), name: '乾炒牛河', qty: 1, unitPrice: 74, lineTotal: 74, diners: [myName] },
+          { id: uid('i'), name: '郊外油菜', qty: 1, unitPrice: 30, lineTotal: 30, diners: ['陳大文', '李小美', myName] }
+        ],
+        splits: [
+          { id: uid('s'), colleagueName: '陳大文', isSelf: false, foodSubtotal: 106, serviceChargeShare: 10.6, discountShare: 0, finalAmount: 116.6, paid: false, paidAt: '', itemsSummary: '• 燒鵝瀨粉 $72.0\n• 凍奶茶 $24.0\n• 郊外油菜 (3人Share) $10.0' },
+          { id: uid('s'), colleagueName: '李小美', isSelf: false, foodSubtotal: 78, serviceChargeShare: 7.8, discountShare: 0, finalAmount: 85.8, paid: false, paidAt: '', itemsSummary: '• 叉燒油雞飯 $68.0\n• 郊外油菜 (3人Share) $10.0' },
+          { id: uid('s'), colleagueName: myName, isSelf: true, foodSubtotal: 84, serviceChargeShare: 8.4, discountShare: 0, finalAmount: 92.4, paid: true, paidAt: new Date().toISOString(), itemsSummary: '• 乾炒牛河 $74.0\n• 郊外油菜 (3人Share) $10.0' }
+        ]
+      },
+      {
+        id: uid('demo_bill'),
+        date: yesterday,
+        restaurantName: '譚仔三哥米線',
+        subtotal: 230,
+        serviceChargeRate: 0,
+        serviceChargeAmount: 0,
+        discountType: 'amount',
+        discountValue: 0,
+        discountAmount: 0,
+        totalAmount: 230,
+        payerName: myName,
+        receiptUrl: '',
+        receiptFileId: '',
+        notes: '免加一（示範資料）',
+        createdAt: new Date(Date.now() - 86400000 * 2).toISOString(),
+        updatedAt: new Date(Date.now() - 86400000 * 2).toISOString(),
+        items: [
+          { id: uid('i'), name: '過橋米線', qty: 1, unitPrice: 64, lineTotal: 64, diners: ['陳大文'] },
+          { id: uid('i'), name: '三哥水煮湯肥牛米線', qty: 1, unitPrice: 56, lineTotal: 56, diners: ['張志明'] },
+          { id: uid('i'), name: '麻辣三小辣米線', qty: 1, unitPrice: 54, lineTotal: 54, diners: [myName] },
+          { id: uid('i'), name: '土匪雞翼（大）', qty: 1, unitPrice: 56, lineTotal: 56, diners: ['陳大文', '張志明'] }
+        ],
+        splits: [
+          { id: uid('s'), colleagueName: '陳大文', isSelf: false, foodSubtotal: 92, serviceChargeShare: 0, discountShare: 0, finalAmount: 92, paid: false, paidAt: '', itemsSummary: '• 過橋米線 $64.0\n• 土匪雞翼（大） (2人Share) $28.0' },
+          { id: uid('s'), colleagueName: '張志明', isSelf: false, foodSubtotal: 84, serviceChargeShare: 0, discountShare: 0, finalAmount: 84, paid: true, paidAt: new Date().toISOString(), itemsSummary: '• 三哥水煮湯肥牛米線 $56.0\n• 土匪雞翼（大） (2人Share) $28.0' },
+          { id: uid('s'), colleagueName: myName, isSelf: true, foodSubtotal: 54, serviceChargeShare: 0, discountShare: 0, finalAmount: 54, paid: true, paidAt: new Date().toISOString(), itemsSummary: '• 麻辣三小辣米線 $54.0' }
+        ]
+      }
+    ];
+
+    state.bills = [...demoBills, ...state.bills];
+    saveBillsLocal();
+    state.expandedDebtPeople.add('陳大文');
+    renderAll();
+    showToast('已載入示範賬目！試下撳「一鍵複製追數訊息」或 Toggle 收款掣');
+  }
+
+  // ==================== Rendering Functions ====================
+
+  function renderAll() {
+    renderDashboard();
+    renderBillWorkspace();
+    renderHistory();
+    renderSettings();
+  }
+
+  function renderDashboard() {
+    const people = aggregateDebtsByColleague();
+    const unpaidPeople = people.filter((p) => p.unpaidCount > 0);
+    const totalUnpaid = round2(unpaidPeople.reduce((acc, p) => acc + p.unpaidTotal, 0));
+    const totalUnpaidMeals = unpaidPeople.reduce((acc, p) => acc + p.unpaidCount, 0);
+
+    document.getElementById('hero-total-unpaid').textContent = formatMoney(totalUnpaid);
+    document.getElementById('hero-unpaid-people').textContent = `${unpaidPeople.length} 人`;
+    document.getElementById('hero-unpaid-meals').textContent = `${totalUnpaidMeals} 筆`;
+
+    // 更新導覽未清數人數徽章
+    ['mob-unpaid-badge', 'side-unpaid-badge'].forEach((id) => {
+      const badge = document.getElementById(id);
+      if (!badge) return;
+      badge.textContent = String(unpaidPeople.length);
+      badge.classList.toggle('hidden', unpaidPeople.length === 0);
+    });
+
+    // 篩選顯示名單
+    let filtered = people;
+    if (state.dashboardFilter === 'unpaid') {
+      filtered = people.filter((p) => p.unpaidCount > 0);
+    } else if (state.dashboardFilter === 'paid') {
+      filtered = people.filter((p) => p.paidCount > 0 && p.unpaidCount === 0);
+    }
+
+    const container = document.getElementById('debt-cards-container');
+    if (filtered.length === 0) {
+      const emptyMsg =
+        state.bills.length === 0
+          ? { title: '仲未有任何食飯分賬紀錄', desc: '撳上面「影單開新賬」影低收據自動分賬，或者先載入示範賬目試玩。' }
+          : state.dashboardFilter === 'unpaid'
+            ? { title: '全部同事都找晒數喇！🎉', desc: '目前冇任何未收款項，你可切換去「已找數」翻查過往紀錄。' }
+            : { title: '呢個分類暫時冇紀錄', desc: '切換其他篩選條件或開一張新單。' };
+
+      container.innerHTML = `
+        <div class="empty-state" style="grid-column: 1 / -1;">
+          <div class="empty-icon">${state.dashboardFilter === 'unpaid' && state.bills.length > 0 ? '✓' : '🍜'}</div>
+          <h3 class="empty-title">${emptyMsg.title}</h3>
+          <p class="empty-desc">${emptyMsg.desc}</p>
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = filtered
+      .map((person) => {
+        const isSettled = person.unpaidCount === 0;
+        const isExpanded = state.expandedDebtPeople.has(person.colleagueName);
+        const initial = person.colleagueName.slice(0, 1);
+        const visibleMeals =
+          state.dashboardFilter === 'unpaid'
+            ? person.meals.filter((m) => !m.paid)
+            : person.meals;
+
+        const mealsHtml = visibleMeals
+          .map((m) => {
+            const adjParts = [];
+            if (m.serviceChargeShare > 0) adjParts.push(`加一 +${formatMoney(m.serviceChargeShare)}`);
+            if (m.discountShare > 0) adjParts.push(`折扣 -${formatMoney(m.discountShare)}`);
+            const adjLine = adjParts.length > 0 ? `<div class="field-hint" style="margin-top:2px;">${adjParts.join(' · ')}</div>` : '';
+
+            return `
+              <div class="meal-row">
+                <div class="meal-row-top">
+                  <div>
+                    <div class="meal-title">${escapeHtml(m.restaurantName)}</div>
+                    <div class="meal-date">${escapeHtml(m.date)}</div>
+                  </div>
+                  <div style="text-align:right;">
+                    <strong class="num" style="font-size:16px;">${formatMoney(m.finalAmount)}</strong>
+                    ${adjLine}
+                  </div>
+                </div>
+                ${m.itemsSummary ? `<div class="meal-items-summary">${escapeHtml(m.itemsSummary)}</div>` : ''}
+                <div class="meal-row-footer">
+                  <div>
+                    ${m.receiptUrl ? `<a class="receipt-link" href="${escapeHtml(m.receiptUrl)}" target="_blank" rel="noopener noreferrer">🧾 查看 Google Drive 原單 ↗</a>` : `<span class="field-hint">無原圖連結</span>`}
+                  </div>
+                  <button
+                    class="paid-toggle ${m.paid ? 'is-paid' : ''}"
+                    type="button"
+                    data-action="toggle-meal-paid"
+                    data-bill-id="${escapeHtml(m.billId)}"
+                    data-person="${escapeHtml(person.colleagueName)}"
+                    aria-pressed="${m.paid ? 'true' : 'false'}"
+                  >
+                    <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                    <span>${m.paid ? '已收款' : '未收款'}</span>
+                  </button>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        return `
+          <article class="debt-card ${isSettled ? 'is-settled' : ''}">
+            <div class="debt-card-header" data-action="toggle-expand-person" data-person="${escapeHtml(person.colleagueName)}">
+              <div class="debt-person">
+                <div class="avatar ${isSettled ? 'settled' : ''}">${escapeHtml(initial)}</div>
+                <div>
+                  <div class="debt-name">${escapeHtml(person.colleagueName)}</div>
+                  <div class="debt-meta">
+                    ${isSettled ? `共 ${person.paidCount} 餐已全數找清` : `${person.unpaidCount} 餐未找數 · 撳入睇明細 ${isExpanded ? '▴' : '▾'}`}
+                  </div>
+                </div>
+              </div>
+              <div class="debt-amount-box">
+                <div class="debt-total num ${isSettled ? 'settled' : ''}">
+                  ${isSettled ? formatMoney(person.paidTotal) : formatMoney(person.unpaidTotal)}
+                </div>
+                <span class="debt-status-tag ${isSettled ? 'settled' : ''}">
+                  ${isSettled ? '已清數' : '待收款'}
+                </span>
+              </div>
+            </div>
+
+            <div class="debt-actions">
+              <button
+                class="btn btn-sm btn-whatsapp"
+                type="button"
+                data-action="open-wa-modal"
+                data-person="${escapeHtml(person.colleagueName)}"
+              >
+                複製追數訊息
+              </button>
+              <button
+                class="btn btn-sm ${isSettled ? 'btn-secondary' : 'btn-outline'}"
+                type="button"
+                data-action="mark-all-paid"
+                data-person="${escapeHtml(person.colleagueName)}"
+                data-next-paid="${isSettled ? 'false' : 'true'}"
+              >
+                ${isSettled ? '改回未收款' : '全部標記已收款'}
+              </button>
+            </div>
+
+            <div class="debt-meals ${isExpanded ? '' : 'collapsed'}">
+              ${mealsHtml}
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  function renderReceiptPreview() {
+    const wrap = document.getElementById('receipt-preview-wrap');
+    const thumbBox = wrap.querySelector('.receipt-thumb-box');
+    const img = document.getElementById('receipt-preview-img');
+    const info = document.getElementById('receipt-size-info');
+
+    if (state.draft.receiptPreviewUrl) {
+      wrap.classList.add('visible');
+      if (thumbBox) thumbBox.style.display = 'flex';
+      img.src = state.draft.receiptPreviewUrl;
+      const kb = state.draft.receiptImagePayload?.sizeKB || 0;
+      info.textContent = `已壓縮為 JPEG（約 ${kb} KB），儲存賬單時會自動上傳至 Google Drive`;
+    } else if (state.draft.existingReceiptUrl) {
+      wrap.classList.add('visible');
+      if (thumbBox) thumbBox.style.display = 'none';
+      img.removeAttribute('src');
+      info.innerHTML = `已有雲端原圖：<a class="receipt-link" href="${escapeHtml(state.draft.existingReceiptUrl)}" target="_blank" rel="noopener noreferrer">開啟 Google Drive 原圖 ↗</a>`;
+    } else {
+      wrap.classList.remove('visible');
+      if (thumbBox) thumbBox.style.display = 'flex';
+      img.removeAttribute('src');
+      info.textContent = '';
+    }
+  }
+
+  function renderBillWorkspace() {
+    const d = state.draft;
+    const myName = state.settings.myName || '我';
+
+    document.getElementById('new-bill-heading').textContent = d.isEditing ? '編輯賬單及重新分賬' : '影單及快速分賬';
+    document.getElementById('bill-restaurant').value = d.restaurantName;
+    document.getElementById('bill-date').value = d.date;
+    document.getElementById('bill-notes').value = d.notes;
+    document.getElementById('input-sc-rate').value = d.serviceChargeRate;
+    document.getElementById('select-discount-type').value = d.discountType;
+    document.getElementById('input-discount-val').value = d.discountValue;
+    document.getElementById('check-sc-after-discount').checked = Boolean(d.scAfterDiscount);
+
+    // 高亮 0% / 10% 快捷按鈕
+    const btnSc0 = document.getElementById('btn-sc-0');
+    const btnSc10 = document.getElementById('btn-sc-10');
+    btnSc0.className = `btn btn-sm ${Number(d.serviceChargeRate) === 0 ? 'btn-primary' : 'btn-outline'}`;
+    btnSc10.className = `btn btn-sm ${Number(d.serviceChargeRate) === 10 ? 'btn-primary' : 'btn-outline'}`;
+
+    renderReceiptPreview();
+
+    // 渲染同枱同事快捷按鈕
+    const allChoices = uniqueNames([myName, ...state.colleagues, ...d.selectedDiners]);
+    const chipsContainer = document.getElementById('bill-diners-chips');
+    chipsContainer.innerHTML = allChoices
+      .map((name) => {
+        const selected = d.selectedDiners.includes(name);
+        const isSelf = name === myName;
+        return `
+          <button
+            class="chip ${selected ? 'selected' : ''} ${isSelf ? 'self-chip' : ''}"
+            type="button"
+            data-action="toggle-bill-diner"
+            data-name="${escapeHtml(name)}"
+          >
+            <span>${selected ? '✓ ' : ''}${escapeHtml(name)}${isSelf ? '（自己）' : ''}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    // 渲染食物項目清單
+    const itemsContainer = document.getElementById('items-editor-list');
+    itemsContainer.innerHTML = d.items
+      .map((item, idx) => {
+        const lineTotal = round2((Number(item.qty) || 0) * (Number(item.unitPrice) || 0));
+        const validDiners = (item.diners || []).filter((n) => d.selectedDiners.includes(n));
+        const isUnassigned = validDiners.length === 0 && (item.name.trim() || lineTotal > 0);
+        const allSelected = d.selectedDiners.length > 0 && validDiners.length === d.selectedDiners.length;
+
+        const dinerPills = d.selectedDiners
+          .map((name) => {
+            const active = validDiners.includes(name);
+            return `
+              <button
+                class="chip chip-sm ${active ? 'selected' : ''} ${name === myName ? 'self-chip' : ''}"
+                type="button"
+                data-action="toggle-item-diner"
+                data-item-idx="${idx}"
+                data-name="${escapeHtml(name)}"
+              >
+                ${escapeHtml(name)}
+              </button>
+            `;
+          })
+          .join('');
+
+        return `
+          <div class="item-card ${isUnassigned ? 'unassigned' : ''}" data-item-idx="${idx}">
+            <div class="item-top-grid">
+              <input
+                class="input"
+                type="text"
+                placeholder="食物 / 飲品名稱（例如：燒鵝瀨粉）"
+                value="${escapeHtml(item.name)}"
+                data-item-field="name"
+                data-item-idx="${idx}"
+              />
+              <button
+                class="btn btn-icon btn-danger-ghost"
+                type="button"
+                data-action="remove-item"
+                data-item-idx="${idx}"
+                title="刪除此項目"
+                aria-label="刪除此項目"
+              >✕</button>
+            </div>
+
+            <div class="item-inputs-row">
+              <input
+                class="input num"
+                type="number"
+                min="1"
+                step="1"
+                value="${item.qty}"
+                data-item-field="qty"
+                data-item-idx="${idx}"
+                aria-label="數量"
+                title="數量"
+              />
+              <input
+                class="input num"
+                type="number"
+                min="0"
+                step="0.1"
+                placeholder="單價 ($)"
+                value="${item.unitPrice === 0 ? '' : item.unitPrice}"
+                data-item-field="unitPrice"
+                data-item-idx="${idx}"
+                aria-label="單價"
+                title="單價"
+              />
+              <div class="item-line-total num" id="item-total-${idx}">${formatMoney(lineTotal)}</div>
+            </div>
+
+            <div class="item-diners-bar">
+              <div class="item-diners-label">
+                <span id="item-share-label-${idx}">
+                  ${isUnassigned ? '<span class="unassigned-warn">⚠ 請揀邊個食咗</span>' : validDiners.length > 1 ? `${validDiners.length} 人平分 · 每人 ${formatMoney(lineTotal / validDiners.length)}` : validDiners.length === 1 ? `${escapeHtml(validDiners[0])} 獨食` : '點選同事分賬'}
+                </span>
+                <button
+                  class="chip chip-sm chip-all"
+                  type="button"
+                  data-action="toggle-item-all-diners"
+                  data-item-idx="${idx}"
+                >
+                  ${allSelected ? '取消全選' : '全體 Share'}
+                </button>
+              </div>
+              <div class="chips-wrap">${dinerPills}</div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    renderLiveSplitSummary();
+
+    const saveHint = document.getElementById('save-mode-hint');
+    saveHint.textContent = isCloudConfigured()
+      ? '已連接 Google Apps Script：儲存後會即時同步至 Google Sheets 及上傳單據相片至 Google Drive。'
+      : '目前為本機儲存模式；前往「設定同步」連接 Apps Script 後即可跨裝置雲端同步。';
+  }
+
+  function renderLiveSplitSummary() {
+    const summary = calculateDraftSummary();
+    const d = state.draft;
+
+    document.getElementById('calc-bill-total').textContent = formatMoney(summary.totalAmount);
+    document.getElementById('summary-grand-total').textContent = formatMoney(summary.totalAmount);
+    document.getElementById('summary-collectible-total').textContent = formatMoney(summary.collectibleTotal);
+
+    const reconcileBadge = document.getElementById('ocr-reconcile-badge');
+    if (d.ocrDetectedTotal !== null && d.ocrDetectedTotal > 0) {
+      const diff = round2(summary.totalAmount - d.ocrDetectedTotal);
+      reconcileBadge.style.display = 'inline-block';
+      if (Math.abs(diff) <= 0.5) {
+        reconcileBadge.className = 'reconcile-diff match';
+        reconcileBadge.textContent = `✓ 與單據總額 ${formatMoney(d.ocrDetectedTotal)} 吻合`;
+      } else {
+        reconcileBadge.className = 'reconcile-diff mismatch';
+        reconcileBadge.textContent = `單據原總額 ${formatMoney(d.ocrDetectedTotal)}（相差 ${diff > 0 ? '+' : ''}${formatMoney(diff)}）`;
+      }
+    } else {
+      reconcileBadge.style.display = 'none';
+    }
+
+    const unassignedHint = document.getElementById('unassigned-count-hint');
+    unassignedHint.textContent =
+      summary.unassignedItemsCount > 0 ? `尚有 ${summary.unassignedItemsCount} 項未分配` : '全部項目已分配';
+    unassignedHint.style.color = summary.unassignedItemsCount > 0 ? 'var(--amber-primary)' : 'var(--brand-primary)';
+
+    const list = document.getElementById('split-preview-list');
+    if (summary.splits.length === 0) {
+      list.innerHTML = `<div class="field-hint">請先揀選同枱食飯同事並為食物分配人選。</div>`;
+      return;
+    }
+
+    list.innerHTML = summary.splits
+      .map((sp) => {
+        const parts = [`食物 ${formatMoney(sp.foodSubtotal)}`];
+        if (sp.serviceChargeShare > 0) parts.push(`加一 +${formatMoney(sp.serviceChargeShare)}`);
+        if (sp.discountShare > 0) parts.push(`折扣 -${formatMoney(sp.discountShare)}`);
+
+        return `
+          <div class="split-person-row ${sp.isSelf ? 'is-self' : ''}">
+            <div>
+              <div class="split-person-name">
+                <span>${escapeHtml(sp.colleagueName)}</span>
+                ${sp.isSelf ? '<span class="self-badge">自己食・免追數</span>' : ''}
+              </div>
+              <div class="split-person-detail num">${parts.join(' · ')}</div>
+            </div>
+            <div class="split-person-total num">${formatMoney(sp.finalAmount)}</div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  function renderHistory() {
+    const q = state.historyQuery.trim().toLowerCase();
+    const filtered = state.bills.filter((b) => {
+      if (!q) return true;
+      const inRest = (b.restaurantName || '').toLowerCase().includes(q);
+      const inDate = (b.date || '').toLowerCase().includes(q);
+      const inDiners = (b.splits || []).some((s) => (s.colleagueName || '').toLowerCase().includes(q));
+      return inRest || inDate || inDiners;
+    });
+
+    const container = document.getElementById('history-list-container');
+    if (filtered.length === 0) {
+      container.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">🧾</div>
+          <h3 class="empty-title">${q ? '搵唔到相關賬單' : '暫時未有歷史賬單'}</h3>
+          <p class="empty-desc">${q ? '試下搜尋其他餐廳名或同事名。' : '去「影單分賬」記低你第一餐同事飯局！'}</p>
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = filtered
+      .map((bill) => {
+        const isOpen = state.expandedHistoryBills.has(bill.id);
+        const others = (bill.splits || []).filter((s) => !s.isSelf && s.finalAmount > 0);
+        const paidCount = others.filter((s) => s.paid).length;
+        const allPaid = others.length === 0 || paidCount === others.length;
+
+        const splitsRows = (bill.splits || [])
+          .map((sp) => {
+            return `
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 0; border-bottom:1px dashed var(--border-subtle);">
+                <div>
+                  <strong style="font-size:14px;">${escapeHtml(sp.colleagueName)}</strong>
+                  ${sp.isSelf ? '<span class="self-badge" style="margin-left:6px;">自己</span>' : ''}
+                  <div class="field-hint">${escapeHtml(sp.itemsSummary || '').replace(/\n/g, ' / ')}</div>
+                </div>
+                <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
+                  <strong class="num">${formatMoney(sp.finalAmount)}</strong>
+                  ${
+                    sp.isSelf
+                      ? '<span class="field-hint">免追數</span>'
+                      : `<button
+                          class="paid-toggle ${sp.paid ? 'is-paid' : ''}"
+                          type="button"
+                          data-action="toggle-meal-paid"
+                          data-bill-id="${escapeHtml(bill.id)}"
+                          data-person="${escapeHtml(sp.colleagueName)}"
+                        >
+                          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                          <span>${sp.paid ? '已收款' : '未收款'}</span>
+                        </button>`
+                  }
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+
+        return `
+          <article class="bill-card">
+            <div class="bill-card-head" data-action="toggle-history-bill" data-bill-id="${escapeHtml(bill.id)}">
+              <div>
+                <div class="bill-restaurant">${escapeHtml(bill.restaurantName)}</div>
+                <div class="bill-date-row">
+                  <span>${escapeHtml(bill.date)}</span>
+                  <span class="bill-progress-pill ${allPaid ? 'done' : ''}">
+                    ${allPaid ? '已全部收齊' : `${paidCount}/${others.length} 位同事已找`}
+                  </span>
+                  ${bill.receiptUrl ? '<span>🧾 有原圖</span>' : ''}
+                </div>
+              </div>
+              <div style="text-align:right;">
+                <strong class="num" style="font-size:18px;">${formatMoney(bill.totalAmount)}</strong>
+                <div class="field-hint">${isOpen ? '收起 ▴' : '展開 ▾'}</div>
+              </div>
+            </div>
+            <div class="bill-card-body ${isOpen ? 'open' : ''}">
+              ${bill.notes ? `<div class="field-hint">備註：${escapeHtml(bill.notes)}</div>` : ''}
+              <div>${splitsRows}</div>
+              <div class="bill-detail-actions">
+                ${
+                  bill.receiptUrl
+                    ? `<a class="btn btn-sm btn-outline" href="${escapeHtml(bill.receiptUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">查看 Google Drive 原圖 ↗</a>`
+                    : ''
+                }
+                <button class="btn btn-sm btn-secondary" type="button" data-action="edit-bill" data-bill-id="${escapeHtml(bill.id)}">修改賬單</button>
+                <button class="btn btn-sm btn-danger-ghost" type="button" data-action="delete-bill" data-bill-id="${escapeHtml(bill.id)}">刪除</button>
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  function renderSettings() {
+    document.getElementById('setting-gas-url').value = state.settings.gasUrl;
+    document.getElementById('setting-passcode').value = state.settings.passcode;
+    document.getElementById('setting-gemini-key').value = state.settings.geminiApiKey;
+    document.getElementById('setting-gemini-model').value = state.settings.geminiModel;
+    document.getElementById('setting-my-name').value = state.settings.myName;
+    document.getElementById('setting-payment-note').value = state.settings.paymentNote;
+
+    const statusBox = document.getElementById('cloud-status-box');
+    if (isCloudConfigured()) {
+      statusBox.className = 'status-box ok';
+      statusBox.textContent = '已設定 Apps Script 雲端後端，所有記賬、收款狀態及單據相片會自動同步至你嘅 Google Sheets 與 Google Drive。';
+    } else {
+      statusBox.className = 'status-box warn';
+      statusBox.textContent = '尚未設定 Web App URL 或通行碼，目前資料只儲存於此瀏覽器本機。請參考部署教學貼上 URL 即可跨裝置同步。';
+    }
+
+    const listEl = document.getElementById('settings-colleagues-list');
+    if (state.colleagues.length === 0) {
+      listEl.innerHTML = '<span class="field-hint">仲未有常用同事，喺上面輸入名字新增。</span>';
+    } else {
+      listEl.innerHTML = state.colleagues
+        .map(
+          (name) => `
+          <span class="colleague-tag">
+            <span>${escapeHtml(name)}</span>
+            <button type="button" data-action="remove-colleague" data-name="${escapeHtml(name)}" aria-label="移除 ${escapeHtml(name)}">✕</button>
+          </span>
+        `
+        )
+        .join('');
+    }
+  }
+
+  // ==================== Navigation & Modals ====================
+
+  function switchView(viewName) {
+    state.activeView = viewName;
+    document.querySelectorAll('.view-panel').forEach((panel) => {
+      panel.classList.toggle('active', panel.id === `view-${viewName}`);
+    });
+    document.querySelectorAll('[data-view]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.view === viewName);
+    });
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  function openWhatsAppModal(colleagueName) {
+    const people = aggregateDebtsByColleague();
+    const person = people.find((p) => p.colleagueName === colleagueName);
+    if (!person) return;
+
+    const includePaid = person.unpaidCount === 0;
+    const msg = buildWhatsAppMessage(person, includePaid);
+    state.currentWaMessage = msg;
+
+    document.getElementById('wa-modal-title').textContent = `追數訊息：${colleagueName}`;
+    document.getElementById('wa-message-preview').textContent = msg;
+    document.getElementById('btn-wa-open').href = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+    document.getElementById('wa-modal').classList.add('open');
+
+    // 打開同時自動幫用戶複製一次，減少多餘步驟
+    copyTextToClipboard(msg).then((ok) => {
+      if (ok) showToast(`已複製 ${colleagueName} 嘅追數訊息！可直接貼上 WhatsApp`);
+    });
+  }
+
+  function closeModals() {
+    document.getElementById('wa-modal').classList.remove('open');
+    document.getElementById('lightbox-modal').classList.remove('open');
+  }
+
+  // ==================== Event Listeners ====================
+
+  function bindEvents() {
+    // Navigation buttons (mobile bottom bar + desktop sidebar)
+    document.querySelectorAll('[data-view]').forEach((btn) => {
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+
+    // Sync buttons
+    ['mobile-sync-btn', 'desktop-sync-btn', 'history-refresh-btn'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('click', () => {
+        if (!isCloudConfigured()) {
+          switchView('settings');
+          showToast('請先填寫 Apps Script URL 及通行碼啟用雲端同步');
+          return;
+        }
+        syncPullFromCloud(false);
+      });
+    });
+
+    // Dashboard controls
+    document.getElementById('hero-new-bill-btn').addEventListener('click', () => {
+      switchView('new-bill');
+    });
+
+    document.querySelectorAll('[data-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.dashboardFilter = btn.dataset.filter;
+        document.querySelectorAll('[data-filter]').forEach((b) => b.classList.toggle('active', b === btn));
+        renderDashboard();
+      });
+    });
+
+    document.getElementById('load-demo-data-btn').addEventListener('click', loadDemoBillsToDashboard);
+
+    // Dashboard delegated clicks
+    document.getElementById('debt-cards-container').addEventListener('click', (e) => {
+      const target = e.target.closest('[data-action]');
+      if (!target) return;
+      const action = target.dataset.action;
+
+      if (action === 'toggle-expand-person') {
+        const name = target.dataset.person;
+        if (state.expandedDebtPeople.has(name)) state.expandedDebtPeople.delete(name);
+        else state.expandedDebtPeople.add(name);
+        renderDashboard();
+      } else if (action === 'toggle-meal-paid') {
+        e.stopPropagation();
+        toggleSingleSplitPaid(target.dataset.billId, target.dataset.person);
+      } else if (action === 'mark-all-paid') {
+        e.stopPropagation();
+        markColleagueAllPaid(target.dataset.person, target.dataset.nextPaid === 'true');
+      } else if (action === 'open-wa-modal') {
+        e.stopPropagation();
+        openWhatsAppModal(target.dataset.person);
+      }
+    });
+
+    // Receipt upload / camera / drag-drop
+    const inputCamera = document.getElementById('input-camera');
+    const inputGallery = document.getElementById('input-gallery');
+    document.getElementById('btn-open-camera').addEventListener('click', () => inputCamera.click());
+    document.getElementById('btn-open-gallery').addEventListener('click', () => inputGallery.click());
+    inputCamera.addEventListener('change', (e) => {
+      handleReceiptFileSelected(e.target.files?.[0]);
+      e.target.value = '';
+    });
+    inputGallery.addEventListener('change', (e) => {
+      handleReceiptFileSelected(e.target.files?.[0]);
+      e.target.value = '';
+    });
+
+    const captureZone = document.getElementById('capture-zone');
+    captureZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      captureZone.classList.add('drag-over');
+    });
+    captureZone.addEventListener('dragleave', () => captureZone.classList.remove('drag-over'));
+    captureZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      captureZone.classList.remove('drag-over');
+      handleReceiptFileSelected(e.dataTransfer?.files?.[0]);
+    });
+
+    document.getElementById('receipt-preview-img').addEventListener('click', (e) => {
+      if (!e.target.src) return;
+      document.getElementById('lightbox-img').src = e.target.src;
+      document.getElementById('lightbox-modal').classList.add('open');
+    });
+    document.getElementById('btn-reanalyze-ocr').addEventListener('click', runOcrOnDraftReceipt);
+    document.getElementById('btn-remove-receipt').addEventListener('click', () => {
+      state.draft.receiptPreviewUrl = '';
+      state.draft.receiptImagePayload = null;
+      state.draft.existingReceiptUrl = '';
+      hideOcrBanner();
+      renderReceiptPreview();
+    });
+    document.getElementById('demo-ocr-btn').addEventListener('click', loadSimulatedOcrReceipt);
+
+    // Bill info inputs
+    document.getElementById('bill-restaurant').addEventListener('input', (e) => {
+      state.draft.restaurantName = e.target.value;
+    });
+    document.getElementById('bill-date').addEventListener('change', (e) => {
+      state.draft.date = e.target.value;
+    });
+    document.getElementById('bill-notes').addEventListener('input', (e) => {
+      state.draft.notes = e.target.value;
+    });
+
+    // Bill diners selection & quick add
+    document.getElementById('bill-diners-chips').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="toggle-bill-diner"]');
+      if (!btn) return;
+      const name = btn.dataset.name;
+      if (state.draft.selectedDiners.includes(name)) {
+        state.draft.selectedDiners = state.draft.selectedDiners.filter((n) => n !== name);
+      } else {
+        state.draft.selectedDiners.push(name);
+      }
+      renderBillWorkspace();
+    });
+
+    document.getElementById('btn-select-all-colleagues').addEventListener('click', () => {
+      const myName = state.settings.myName || '我';
+      state.draft.selectedDiners = uniqueNames([myName, ...state.colleagues]);
+      renderBillWorkspace();
+    });
+
+    const addQuickColleague = () => {
+      const input = document.getElementById('input-quick-colleague');
+      const name = input.value.trim();
+      if (!name) return;
+      if (name !== state.settings.myName && !state.colleagues.includes(name)) {
+        state.colleagues.push(name);
+        syncColleaguesToCloud();
+      }
+      if (!state.draft.selectedDiners.includes(name)) {
+        state.draft.selectedDiners.push(name);
+      }
+      input.value = '';
+      renderBillWorkspace();
+      renderSettings();
+      showToast(`已新增同事「${name}」`);
+    };
+    document.getElementById('btn-quick-add-colleague').addEventListener('click', addQuickColleague);
+    document.getElementById('input-quick-colleague').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addQuickColleague();
+      }
+    });
+
+    // Items editor (delegated input + click)
+    document.getElementById('btn-add-item').addEventListener('click', () => {
+      state.draft.items.push({ id: uid('item'), name: '', qty: 1, unitPrice: 0, diners: [] });
+      renderBillWorkspace();
+    });
+
+    const itemsList = document.getElementById('items-editor-list');
+    itemsList.addEventListener('input', (e) => {
+      const field = e.target.dataset.itemField;
+      if (!field) return;
+      const idx = Number(e.target.dataset.itemIdx);
+      const item = state.draft.items[idx];
+      if (!item) return;
+
+      if (field === 'name') {
+        item.name = e.target.value;
+      } else if (field === 'qty') {
+        item.qty = Math.max(0, Number(e.target.value) || 0);
+      } else if (field === 'unitPrice') {
+        item.unitPrice = Math.max(0, Number(e.target.value) || 0);
+      }
+
+      const lineTotal = round2((Number(item.qty) || 0) * (Number(item.unitPrice) || 0));
+      const totalEl = document.getElementById(`item-total-${idx}`);
+      if (totalEl) totalEl.textContent = formatMoney(lineTotal);
+      const validDiners = (item.diners || []).filter((n) => state.draft.selectedDiners.includes(n));
+      const shareEl = document.getElementById(`item-share-label-${idx}`);
+      if (shareEl) {
+        const isUnassigned = validDiners.length === 0 && (item.name.trim() || lineTotal > 0);
+        shareEl.innerHTML = isUnassigned
+          ? '<span class="unassigned-warn">⚠ 請揀邊個食咗</span>'
+          : validDiners.length > 1
+            ? `${validDiners.length} 人平分 · 每人 ${formatMoney(lineTotal / validDiners.length)}`
+            : validDiners.length === 1
+              ? `${escapeHtml(validDiners[0])} 獨食`
+              : '點選同事分賬';
+      }
+      renderLiveSplitSummary();
+    });
+
+    itemsList.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.dataset.action;
+      const idx = Number(btn.dataset.itemIdx);
+      const item = state.draft.items[idx];
+      if (!item) return;
+
+      if (action === 'remove-item') {
+        state.draft.items.splice(idx, 1);
+        if (state.draft.items.length === 0) {
+          state.draft.items.push({ id: uid('item'), name: '', qty: 1, unitPrice: 0, diners: [] });
+        }
+        renderBillWorkspace();
+      } else if (action === 'toggle-item-diner') {
+        const name = btn.dataset.name;
+        if (item.diners.includes(name)) {
+          item.diners = item.diners.filter((n) => n !== name);
+        } else {
+          item.diners.push(name);
+        }
+        renderBillWorkspace();
+      } else if (action === 'toggle-item-all-diners') {
+        const valid = item.diners.filter((n) => state.draft.selectedDiners.includes(n));
+        if (valid.length === state.draft.selectedDiners.length) {
+          item.diners = [];
+        } else {
+          item.diners = [...state.draft.selectedDiners];
+        }
+        renderBillWorkspace();
+      }
+    });
+
+    // Service charge & discount controls
+    document.getElementById('btn-sc-0').addEventListener('click', () => {
+      state.draft.serviceChargeRate = 0;
+      renderBillWorkspace();
+    });
+    document.getElementById('btn-sc-10').addEventListener('click', () => {
+      state.draft.serviceChargeRate = 10;
+      renderBillWorkspace();
+    });
+    document.getElementById('input-sc-rate').addEventListener('input', (e) => {
+      state.draft.serviceChargeRate = Math.max(0, Number(e.target.value) || 0);
+      document.getElementById('btn-sc-0').className = `btn btn-sm ${state.draft.serviceChargeRate === 0 ? 'btn-primary' : 'btn-outline'}`;
+      document.getElementById('btn-sc-10').className = `btn btn-sm ${state.draft.serviceChargeRate === 10 ? 'btn-primary' : 'btn-outline'}`;
+      renderLiveSplitSummary();
+    });
+    document.getElementById('select-discount-type').addEventListener('change', (e) => {
+      state.draft.discountType = e.target.value;
+      renderLiveSplitSummary();
+    });
+    document.getElementById('input-discount-val').addEventListener('input', (e) => {
+      state.draft.discountValue = Math.max(0, Number(e.target.value) || 0);
+      renderLiveSplitSummary();
+    });
+    document.getElementById('check-sc-after-discount').addEventListener('change', (e) => {
+      state.draft.scAfterDiscount = e.target.checked;
+      renderLiveSplitSummary();
+    });
+
+    // Reset & Save bill
+    document.getElementById('reset-bill-btn').addEventListener('click', () => {
+      state.draft = createEmptyDraft();
+      hideOcrBanner();
+      renderBillWorkspace();
+      showToast('已清空表單');
+    });
+    document.getElementById('btn-save-bill').addEventListener('click', handleSaveBill);
+
+    // History view controls
+    document.getElementById('history-search-input').addEventListener('input', (e) => {
+      state.historyQuery = e.target.value;
+      renderHistory();
+    });
+    document.getElementById('history-list-container').addEventListener('click', (e) => {
+      const target = e.target.closest('[data-action]');
+      if (!target) return;
+      const action = target.dataset.action;
+
+      if (action === 'toggle-history-bill') {
+        const id = target.dataset.billId;
+        if (state.expandedHistoryBills.has(id)) state.expandedHistoryBills.delete(id);
+        else state.expandedHistoryBills.add(id);
+        renderHistory();
+      } else if (action === 'toggle-meal-paid') {
+        e.stopPropagation();
+        toggleSingleSplitPaid(target.dataset.billId, target.dataset.person);
+      } else if (action === 'edit-bill') {
+        e.stopPropagation();
+        loadBillIntoEditor(target.dataset.billId);
+      } else if (action === 'delete-bill') {
+        e.stopPropagation();
+        deleteBillById(target.dataset.billId);
+      }
+    });
+
+    // Settings view controls
+    document.getElementById('btn-save-sync-settings').addEventListener('click', async () => {
+      state.settings.gasUrl = document.getElementById('setting-gas-url').value.trim();
+      state.settings.passcode = document.getElementById('setting-passcode').value.trim();
+      saveSettingsLocal();
+      renderSettings();
+
+      if (!isCloudConfigured()) {
+        setSyncIndicator('local', '本機模式');
+        showToast('已切換回本機模式');
+        return;
+      }
+
+      setSyncIndicator('syncing', '測試連線…');
+      try {
+        const res = await gasPost('ping');
+        showToast(res.message || '連線成功！正在拉取雲端資料…');
+        await syncPullFromCloud(true);
+      } catch (err) {
+        setSyncIndicator('err', '連線失敗');
+        showToast(`連線失敗：${err.message}`, 4500);
+      }
+    });
+
+    document.getElementById('btn-pull-cloud').addEventListener('click', () => syncPullFromCloud(false));
+
+    document.getElementById('btn-save-ai-settings').addEventListener('click', () => {
+      state.settings.geminiApiKey = document.getElementById('setting-gemini-key').value.trim();
+      state.settings.geminiModel = document.getElementById('setting-gemini-model').value;
+      saveSettingsLocal();
+      showToast('已儲存 Gemini AI 設定');
+    });
+
+    document.getElementById('btn-save-profile-settings').addEventListener('click', () => {
+      const oldName = state.settings.myName;
+      const newName = document.getElementById('setting-my-name').value.trim() || '我';
+      state.settings.myName = newName;
+      state.settings.paymentNote = document.getElementById('setting-payment-note').value;
+      saveSettingsLocal();
+      if (state.draft.selectedDiners.includes(oldName)) {
+        state.draft.selectedDiners = state.draft.selectedDiners.map((n) => (n === oldName ? newName : n));
+      }
+      renderAll();
+      showToast('已儲存個人稱呼及追數範本');
+    });
+
+    const addSettingColleague = () => {
+      const input = document.getElementById('setting-new-colleague');
+      const name = input.value.trim();
+      if (!name) return;
+      if (!state.colleagues.includes(name)) {
+        state.colleagues.push(name);
+        syncColleaguesToCloud();
+        renderAll();
+        showToast(`已加入常用同事「${name}」`);
+      }
+      input.value = '';
+    };
+    document.getElementById('btn-setting-add-colleague').addEventListener('click', addSettingColleague);
+    document.getElementById('setting-new-colleague').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addSettingColleague();
+      }
+    });
+
+    document.getElementById('settings-colleagues-list').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-action="remove-colleague"]');
+      if (!btn) return;
+      const name = btn.dataset.name;
+      state.colleagues = state.colleagues.filter((n) => n !== name);
+      syncColleaguesToCloud();
+      renderAll();
+      showToast(`已移除「${name}」`);
+    });
+
+    // Modals
+    document.getElementById('wa-modal-close').addEventListener('click', closeModals);
+    document.getElementById('lightbox-close').addEventListener('click', closeModals);
+    document.getElementById('wa-modal').addEventListener('click', (e) => {
+      if (e.target.id === 'wa-modal') closeModals();
+    });
+    document.getElementById('lightbox-modal').addEventListener('click', (e) => {
+      if (e.target.id === 'lightbox-modal') closeModals();
+    });
+    document.getElementById('btn-wa-copy').addEventListener('click', async () => {
+      const ok = await copyTextToClipboard(state.currentWaMessage);
+      showToast(ok ? '已複製追數訊息！' : '複製失敗，請手動選取文字');
+    });
+  }
+
+  // ==================== Bootstrap ====================
+
+  function init() {
+    bindEvents();
+    renderAll();
+    if (isCloudConfigured()) {
+      syncPullFromCloud(true);
+    } else {
+      setSyncIndicator('local', '本機模式');
+    }
+  }
+
+  init();
+})();

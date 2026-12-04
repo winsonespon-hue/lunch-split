@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="description" content="手機優先同事食飯分賬及記賬網頁應用程式，支援 Gemini Vision AI 單據識別、按比例攤分加一與折扣、WhatsApp 一鍵追數訊息及 Google Sheets / Drive 跨裝置雲端同步。" />
+  <title>飯腳數簿 — 同事食飯分賬與追數記賬</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ==================== Mobile Top Bar ==================== -->
+    <header class="mobile-topbar">
+      <div class="brand-mark">
+        <div class="brand-icon" aria-hidden="true">數</div>
+        <div>
+          <span class="brand-title">飯腳數簿</span>
+          <span class="brand-sub">同事食飯分賬・追數</span>
+        </div>
+      </div>
+      <button id="mobile-sync-btn" class="sync-pill" type="button" title="點擊從雲端同步最新紀錄">
+        <span class="sync-dot" aria-hidden="true"></span>
+        <span id="mobile-sync-label">本機模式</span>
+      </button>
+    </header>
+
+    <!-- ==================== Desktop Sidebar ==================== -->
+    <aside class="desktop-sidebar" aria-label="主導覽選單">
+      <div class="brand-mark">
+        <div class="brand-icon" aria-hidden="true">數</div>
+        <div>
+          <span class="brand-title">飯腳數簿</span>
+          <span class="brand-sub">同事食飯分賬・追數</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <button id="side-nav-dashboard" class="sidebar-btn active" data-view="dashboard" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+          <span>追數總覽</span>
+          <span id="side-unpaid-badge" class="sidebar-badge hidden">0</span>
+        </button>
+        <button id="side-nav-new-bill" class="sidebar-btn" data-view="new-bill" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+          <span>影單分賬</span>
+        </button>
+        <button id="side-nav-history" class="sidebar-btn" data-view="history" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
+          <span>賬單紀錄</span>
+        </button>
+        <button id="side-nav-settings" class="sidebar-btn" data-view="settings" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>設定與同步</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button id="desktop-sync-btn" class="sync-pill" type="button" style="width:100%; justify-content:center;">
+          <span class="sync-dot" aria-hidden="true"></span>
+          <span id="desktop-sync-label">本機模式</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ==================== Main Content ==================== -->
+    <main class="main-content">
+
+      <!-- ==================== VIEW 1: 追數總覽 (Dashboard) ==================== -->
+      <section id="view-dashboard" class="view-panel active" aria-labelledby="dashboard-heading">
+        <div class="page-header">
+          <div>
+            <h1 id="dashboard-heading" class="page-title">未收款總覽</h1>
+            <p class="page-subtitle">按同事整合未找數明細，一鍵複製 WhatsApp 追數訊息</p>
+          </div>
+        </div>
+
+        <div class="hero-summary">
+          <div>
+            <div class="hero-label">總共仲未收回（代墊款項）</div>
+            <div id="hero-total-unpaid" class="hero-amount num">$0.0</div>
+          </div>
+          <div class="hero-stats">
+            <div class="hero-stat-item">
+              <div class="hero-stat-label">未清數同事</div>
+              <div id="hero-unpaid-people" class="hero-stat-val num">0 人</div>
+            </div>
+            <div class="hero-stat-item">
+              <div class="hero-stat-label">未結算餐數</div>
+              <div id="hero-unpaid-meals" class="hero-stat-val num">0 筆</div>
+            </div>
+          </div>
+          <button id="hero-new-bill-btn" class="btn btn-lg hero-cta" type="button">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+            影單開新賬
+          </button>
+        </div>
+
+        <div class="filter-row">
+          <div class="segmented" role="tablist" aria-label="篩選收款狀態">
+            <button id="filter-unpaid" class="seg-btn active" data-filter="unpaid" type="button">未收款</button>
+            <button id="filter-paid" class="seg-btn" data-filter="paid" type="button">已找數</button>
+            <button id="filter-all" class="seg-btn" data-filter="all" type="button">全部同事</button>
+          </div>
+          <button id="load-demo-data-btn" class="btn btn-sm btn-secondary" type="button">載入示範賬目</button>
+        </div>
+
+        <div id="debt-cards-container" class="debt-grid"></div>
+      </section>
+
+      <!-- ==================== VIEW 2: 影單分賬 (New / Edit Bill) ==================== -->
+      <section id="view-new-bill" class="view-panel" aria-labelledby="new-bill-heading">
+        <div class="page-header">
+          <div>
+            <h2 id="new-bill-heading" class="page-title">影單及快速分賬</h2>
+            <p class="page-subtitle">影相自動 OCR 讀單、點選邊個食咗、自動攤分加一與折扣</p>
+          </div>
+          <button id="reset-bill-btn" class="btn btn-sm btn-secondary" type="button">清空重來</button>
+        </div>
+
+        <div class="bill-workspace">
+          <!-- Left Column: Receipt Upload, Info, Diners, Items -->
+          <div>
+            <!-- Step 1: Receipt Capture & OCR -->
+            <div class="card">
+              <div class="section-heading">
+                <h3 class="section-title"><span class="step-num">1</span>影單據 / 上傳相片（AI 自動識別）</h3>
+                <button id="demo-ocr-btn" class="link-btn" type="button">用模擬單據試玩</button>
+              </div>
+
+              <div id="capture-zone" class="capture-zone">
+                <div style="font-size:13.5px; color:var(--ink-secondary); font-weight:600;">
+                  手機直接影單或由相簿揀圖（電腦可直接拖放圖片到此）
+                </div>
+                <div class="capture-actions">
+                  <button id="btn-open-camera" class="capture-btn camera" type="button">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+                    <span>直接開相機影單</span>
+                  </button>
+                  <button id="btn-open-gallery" class="capture-btn gallery" type="button">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+                    <span>從相簿上傳單據</span>
+                  </button>
+                </div>
+                <input id="input-camera" type="file" accept="image/*" capture="environment" class="sr-only" />
+                <input id="input-gallery" type="file" accept="image/*" class="sr-only" />
+
+                <div class="capture-helper">
+                  <span>上傳前會自動壓縮圖片，儲存後會同步原圖到 Google Drive</span>
+                </div>
+              </div>
+
+              <div id="receipt-preview-wrap" class="receipt-preview-wrap">
+                <div class="receipt-thumb-box">
+                  <img id="receipt-preview-img" alt="單據預覽相片" />
+                </div>
+                <div class="receipt-badge-bar">
+                  <span id="receipt-size-info" class="field-hint"></span>
+                  <div style="display:flex; gap:8px;">
+                    <button id="btn-reanalyze-ocr" class="btn btn-sm btn-primary" type="button">AI 重新識別</button>
+                    <button id="btn-remove-receipt" class="btn btn-sm btn-secondary" type="button">移除相片</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="ocr-status-banner" class="ocr-status-banner" role="status">
+                <span id="ocr-spinner" class="spinner" aria-hidden="true"></span>
+                <span id="ocr-status-text">Gemini AI 正在讀取單據內容…</span>
+              </div>
+            </div>
+
+            <!-- Step 2: Bill Info & Diners -->
+            <div class="card">
+              <div class="section-heading">
+                <h3 class="section-title"><span class="step-num">2</span>餐廳資料與同枱同事</h3>
+              </div>
+
+              <div class="form-grid two-col">
+                <div class="field">
+                  <label for="bill-restaurant">餐廳名稱</label>
+                  <input id="bill-restaurant" class="input" type="text" placeholder="例如：太興燒味、譚仔三哥" />
+                </div>
+                <div class="field">
+                  <label for="bill-date">用餐日期</label>
+                  <input id="bill-date" class="input" type="date" />
+                </div>
+              </div>
+
+              <div class="field" style="margin-top:14px;">
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
+                  <label>今餐有邊個食？（撳掣快選）</label>
+                  <button id="btn-select-all-colleagues" class="link-btn" type="button">全選常用同事</button>
+                </div>
+                <div id="bill-diners-chips" class="chips-wrap" style="margin-top:4px;"></div>
+
+                <div class="inline-add-row">
+                  <input id="input-quick-colleague" class="input" type="text" placeholder="即場新增同事名（例如：阿明）" />
+                  <button id="btn-quick-add-colleague" class="btn btn-secondary" type="button">+ 新增</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Step 3: Items & Per-Item Assignment -->
+            <div class="card">
+              <div class="section-heading">
+                <h3 class="section-title"><span class="step-num">3</span>食物明細與分賬（可手動修改）</h3>
+                <button id="btn-add-item" class="btn btn-sm btn-primary" type="button">+ 加一項</button>
+              </div>
+
+              <div id="items-editor-list" class="items-list"></div>
+
+              <!-- Service Charge & Discount -->
+              <div class="adjustments-box">
+                <div class="adj-row">
+                  <span class="adj-title">加一服務費（按每人食物比例攤分）</span>
+                  <div class="adj-controls">
+                    <button id="btn-sc-0" class="btn btn-sm btn-outline" type="button">免加一</button>
+                    <button id="btn-sc-10" class="btn btn-sm btn-primary" type="button">加一 10%</button>
+                    <input id="input-sc-rate" class="input num" type="number" min="0" max="50" step="0.5" value="10" style="width:72px; text-align:right;" aria-label="自訂服務費百分比" />
+                    <span style="font-size:13px; font-weight:700;">%</span>
+                  </div>
+                </div>
+
+                <div class="adj-row">
+                  <span class="adj-title">全單折扣（按比例扣減）</span>
+                  <div class="adj-controls">
+                    <select id="select-discount-type" class="select" style="width:104px;" aria-label="折扣類型">
+                      <option value="amount">減指定 $</option>
+                      <option value="percent">百分比 %</option>
+                    </select>
+                    <input id="input-discount-val" class="input num" type="number" min="0" step="0.1" value="0" style="width:94px; text-align:right;" aria-label="折扣數值" />
+                  </div>
+                </div>
+
+                <div class="adj-row" style="font-size:12.5px; color:var(--ink-secondary);">
+                  <label style="display:inline-flex; align-items:center; gap:6px; cursor:pointer; font-weight:600;">
+                    <input id="check-sc-after-discount" type="checkbox" />
+                    <span>折後金額再計加一（預設為香港常見「原價計加一」）</span>
+                  </label>
+                </div>
+              </div>
+
+              <div id="reconcile-banner" class="reconcile-banner">
+                <div>
+                  <span style="color:var(--ink-muted);">系統計算總額：</span>
+                  <strong id="calc-bill-total" class="num" style="font-size:16px;">$0.0</strong>
+                </div>
+                <span id="ocr-reconcile-badge" class="reconcile-diff match" style="display:none;"></span>
+              </div>
+
+              <div class="field" style="margin-top:12px;">
+                <label for="bill-notes">備註（可選）</label>
+                <input id="bill-notes" class="input" type="text" placeholder="例如：用咗信用卡 9 折、包茶芥等" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Sticky Column: Live Split Summary & Save -->
+          <div class="bill-sticky-col">
+            <div class="card">
+              <div class="section-heading">
+                <h3 class="section-title"><span class="step-num">4</span>每人應付總結</h3>
+                <span id="unassigned-count-hint" class="field-hint"></span>
+              </div>
+
+              <div id="split-preview-list" class="split-preview-list"></div>
+
+              <div class="totals-summary-bar">
+                <div>
+                  <div class="sub">整張單總計：<span id="summary-grand-total" class="num">$0.0</span></div>
+                  <div class="sub">需向同事追回</div>
+                </div>
+                <div id="summary-collectible-total" class="big num">$0.0</div>
+              </div>
+
+              <button id="btn-save-bill" class="btn btn-lg btn-primary btn-block" type="button" style="margin-top:14px;">
+                儲存賬單並同步至雲端
+              </button>
+              <p id="save-mode-hint" class="field-hint" style="margin:8px 0 0; text-align:center;">
+                目前為本機儲存模式；連接 Google Apps Script 後會自動同步到 Google Sheets 及 Drive。
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VIEW 3: 賬單紀錄 (Bills History) ==================== -->
+      <section id="view-history" class="view-panel" aria-labelledby="history-heading">
+        <div class="page-header">
+          <div>
+            <h2 id="history-heading" class="page-title">歷史賬單紀錄</h2>
+            <p class="page-subtitle">隨時翻查每餐明細、打開 Google Drive 單據原圖或修改賬單</p>
+          </div>
+          <button id="history-refresh-btn" class="btn btn-sm btn-secondary" type="button">重新同步</button>
+        </div>
+
+        <div class="search-bar">
+          <input id="history-search-input" class="input" type="search" placeholder="搜尋餐廳名稱、日期或同事名…" />
+        </div>
+
+        <div id="history-list-container" class="history-list"></div>
+      </section>
+
+      <!-- ==================== VIEW 4: 設定與同步 (Settings) ==================== -->
+      <section id="view-settings" class="view-panel" aria-labelledby="settings-heading">
+        <div class="page-header">
+          <div>
+            <h2 id="settings-heading" class="page-title">設定與雲端同步</h2>
+            <p class="page-subtitle">連接你嘅 Google Sheets / Drive 後端及 Gemini Vision API</p>
+          </div>
+        </div>
+
+        <div class="settings-grid">
+          <!-- Cloud Sync Settings -->
+          <div class="card">
+            <div class="section-heading">
+              <h3 class="section-title">Google Apps Script 雲端同步</h3>
+            </div>
+            <div id="cloud-status-box" class="status-box warn" style="margin-bottom:12px;">
+              尚未填寫 Web App URL，目前資料只儲存於此裝置瀏覽器本機。
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="setting-gas-url">Apps Script Web App URL（以 /exec 結尾）</label>
+                <input id="setting-gas-url" class="input" type="url" placeholder="https://script.google.com/macros/s/.../exec" />
+              </div>
+              <div class="field">
+                <label for="setting-passcode">自訂通行碼（Passcode）</label>
+                <input id="setting-passcode" class="input" type="password" placeholder="輸入你喺 Code.gs 設定嘅密碼" autocomplete="off" />
+                <span class="field-hint">Apps Script 核對通行碼無誤先會讀寫 Google Sheets 及 Drive，防止外人亂改資料。</span>
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button id="btn-save-sync-settings" class="btn btn-primary" type="button" style="flex:1;">儲存並測試連線</button>
+                <button id="btn-pull-cloud" class="btn btn-secondary" type="button">立即從雲端拉取</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Gemini Vision API Settings -->
+          <div class="card">
+            <div class="section-heading">
+              <h3 class="section-title">Gemini Vision AI 單據識別設定</h3>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="setting-gemini-key">Gemini API Key（選填／留空可改由 Apps Script 代呼）</label>
+                <input id="setting-gemini-key" class="input" type="password" placeholder="AIzaSy...（留空代表由後端或手動輸入）" autocomplete="off" />
+                <span class="field-hint">
+                  API Key 只會儲存在你嘅瀏覽器本機（localStorage），唔會寫入公開程式碼。你亦可以將 <code>GEMINI_API_KEY</code> 設喺 Apps Script 指令碼屬性中，由後端代為識別。
+                </span>
+              </div>
+              <div class="field">
+                <label for="setting-gemini-model">Gemini 模型名稱</label>
+                <select id="setting-gemini-model" class="select">
+                  <option value="gemini-2.5-flash">gemini-2.5-flash（推薦・快準省額度）</option>
+                  <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite（超快輕量）</option>
+                  <option value="gemini-2.5-pro">gemini-2.5-pro（複雜手寫單推薦）</option>
+                </select>
+              </div>
+              <button id="btn-save-ai-settings" class="btn btn-primary" type="button">儲存 AI 設定</button>
+            </div>
+          </div>
+
+          <!-- Personal & WhatsApp Settings -->
+          <div class="card">
+            <div class="section-heading">
+              <h3 class="section-title">個人稱呼與 WhatsApp 追數範本</h3>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="setting-my-name">你自己嘅稱呼（標記「自己食」免追數）</label>
+                <input id="setting-my-name" class="input" type="text" placeholder="我" />
+              </div>
+              <div class="field">
+                <label for="setting-payment-note">追數訊息結尾（可加上你嘅 PayMe 連結 / FPS 電話）</label>
+                <textarea id="setting-payment-note" class="textarea" placeholder="方便嘅話可以 PayMe / FPS 過數畀我，唔該晒！🙏"></textarea>
+              </div>
+              <button id="btn-save-profile-settings" class="btn btn-primary" type="button">儲存個人設定</button>
+            </div>
+          </div>
+
+          <!-- Regular Colleagues Management -->
+          <div class="card">
+            <div class="section-heading">
+              <h3 class="section-title">常用同事名單</h3>
+            </div>
+            <div class="inline-add-row" style="margin-top:0;">
+              <input id="setting-new-colleague" class="input" type="text" placeholder="輸入同事名字（例如：阿傑）" />
+              <button id="btn-setting-add-colleague" class="btn btn-primary" type="button">新增</button>
+            </div>
+            <div id="settings-colleagues-list" class="colleague-manage-list"></div>
+            <p class="field-hint" style="margin-top:12px;">
+              連接雲端後，常用同事名單會自動同步到 Google Sheet 嘅 <code>Colleagues</code> 工作表。
+            </p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ==================== Mobile Bottom Navigation ==================== -->
+    <nav class="bottom-nav" aria-label="手機底部導覽列">
+      <button id="mob-nav-dashboard" class="nav-item active" data-view="dashboard" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+        <span>追數總覽</span>
+        <span id="mob-unpaid-badge" class="nav-badge hidden">0</span>
+      </button>
+      <button id="mob-nav-new-bill" class="nav-item" data-view="new-bill" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
+        <span>影單分賬</span>
+      </button>
+      <button id="mob-nav-history" class="nav-item" data-view="history" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
+        <span>賬單紀錄</span>
+      </button>
+      <button id="mob-nav-settings" class="nav-item" data-view="settings" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>設定同步</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ==================== WhatsApp Reminder Modal ==================== -->
+  <div id="wa-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="wa-modal-title">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3 id="wa-modal-title" class="modal-title">WhatsApp 追數訊息預覽</h3>
+        <button id="wa-modal-close" class="btn btn-icon btn-secondary" type="button" aria-label="關閉">✕</button>
+      </div>
+      <div class="wa-preview-box">
+        <div id="wa-message-preview" class="wa-bubble"></div>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+        <button id="btn-wa-copy" class="btn btn-whatsapp" type="button">一鍵複製訊息</button>
+        <a id="btn-wa-open" class="btn btn-outline" href="#" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">直接開 WhatsApp</a>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== Image Lightbox Modal ==================== -->
+  <div id="lightbox-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="單據原圖預覽">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3 class="modal-title">單據相片檢視</h3>
+        <button id="lightbox-close" class="btn btn-icon btn-secondary" type="button" aria-label="關閉">✕</button>
+      </div>
+      <img id="lightbox-img" class="lightbox-img" alt="放大單據圖片" />
+    </div>
+  </div>
+
+  <!-- ==================== Toast Notification ==================== -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="./config.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

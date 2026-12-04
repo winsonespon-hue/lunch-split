@@ -21,8 +21,8 @@ window.APP_CONFIG = {
   // AI API Key（留空即可；請喺網頁「設定與同步」輸入，OpenRouter 以 sk-or-v1-... 開頭）
   AI_API_KEY: '',
 
-  // 預設視覺識別模型（OpenRouter 格式）
-  AI_MODEL: 'google/gemini-2.5-flash',
+  // 預設視覺識別模型（OpenRouter 免費視覺模型，實測 3 秒精準讀單）
+  AI_MODEL: 'nvidia/nemotron-3.5-super-vl:free',
 
   // 自訂 OpenAI 相容端點（僅於 AI_PROVIDER === 'custom' 時使用）
   AI_CUSTOM_ENDPOINT: '',

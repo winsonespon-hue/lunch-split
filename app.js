@@ -39,11 +39,12 @@
 
   const AI_MODEL_PRESETS = {
     openrouter: [
-      { value: 'google/gemini-2.5-flash', label: 'google/gemini-2.5-flash（推薦・繁體單據最準極平）' },
-      { value: 'qwen/qwen2.5-vl-72b-instruct:free', label: 'qwen/qwen2.5-vl-72b-instruct:free（免費・中文視覺強）' },
-      { value: 'google/gemma-3-27b-it:free', label: 'google/gemma-3-27b-it:free（免費・輕量視覺）' },
-      { value: 'qwen/qwen2.5-vl-72b-instruct', label: 'qwen/qwen2.5-vl-72b-instruct（付費穩定版）' },
-      { value: 'openai/gpt-4o-mini', label: 'openai/gpt-4o-mini（快速穩定）' }
+      { value: 'nvidia/nemotron-3.5-super-vl:free', label: 'nvidia/nemotron-3.5-super-vl:free（免費推薦・實測 3 秒極準）' },
+      { value: 'google/gemma-4-26b-a4b-it:free', label: 'google/gemma-4-26b-a4b-it:free（免費備用・Gemma 4 視覺）' },
+      { value: 'google/gemma-4-31b-it:free', label: 'google/gemma-4-31b-it:free（免費・Gemma 4 大模型）' },
+      { value: 'google/gemini-2.5-flash', label: 'google/gemini-2.5-flash（付費極平・最穩定）' },
+      { value: 'qwen/qwen2.5-vl-72b-instruct', label: 'qwen/qwen2.5-vl-72b-instruct（付費・中文單據強）' },
+      { value: 'openai/gpt-4o-mini', label: 'openai/gpt-4o-mini（付費・穩定快速）' }
     ],
     gemini: [
       { value: 'gemini-2.5-flash', label: 'gemini-2.5-flash（推薦・快準省額度）' },
@@ -57,6 +58,12 @@
     ]
   };
 
+  const OPENROUTER_FREE_VISION_FALLBACKS = [
+    'nvidia/nemotron-3.5-super-vl:free',
+    'google/gemma-4-26b-a4b-it:free',
+    'google/gemma-4-31b-it:free'
+  ];
+
   function loadSettings() {
     let saved = {};
     try {
@@ -67,7 +74,7 @@
     const aiProvider = saved.aiProvider || DEFAULT_CFG.AI_PROVIDER || 'openrouter';
     const legacyKey = saved.geminiApiKey ?? DEFAULT_CFG.GEMINI_API_KEY ?? '';
     const aiApiKey = saved.aiApiKey ?? DEFAULT_CFG.AI_API_KEY ?? legacyKey;
-    const defaultModel = aiProvider === 'gemini' ? 'gemini-2.5-flash' : (DEFAULT_CFG.AI_MODEL || 'google/gemini-2.5-flash');
+    const defaultModel = aiProvider === 'gemini' ? 'gemini-2.5-flash' : (DEFAULT_CFG.AI_MODEL || 'nvidia/nemotron-3.5-super-vl:free');
     const aiModel = saved.aiModel || (aiProvider === 'gemini' ? saved.geminiModel : '') || defaultModel;
 
     return {
@@ -525,7 +532,7 @@
 
     const provider = state.settings.aiProvider || 'openrouter';
     const apiKey = (state.settings.aiApiKey || '').trim();
-    const model = (state.settings.aiModel || '').trim() || (provider === 'gemini' ? 'gemini-2.5-flash' : 'google/gemini-2.5-flash');
+    const model = (state.settings.aiModel || '').trim() || (provider === 'gemini' ? 'gemini-2.5-flash' : 'nvidia/nemotron-3.5-super-vl:free');
     const hasLocalKey = Boolean(apiKey);
     const hasCloud = isCloudConfigured();
 
@@ -538,16 +545,37 @@
     showOcrBanner(`${providerLabel}（${model}）正在分析單據（約需 3–10 秒）…`, { loading: true });
     try {
       let parsed;
+      let usedModel = model;
       if (hasLocalKey) {
         if (provider === 'openrouter') {
-          parsed = await callOpenAICompatibleVision(
-            'https://openrouter.ai/api/v1/chat/completions',
-            apiKey,
-            model,
-            payload.base64,
-            payload.mimeType,
-            true
-          );
+          const candidates = model.endsWith(':free')
+            ? [model, ...OPENROUTER_FREE_VISION_FALLBACKS.filter((m) => m !== model)]
+            : [model];
+          let lastErr = null;
+          for (let i = 0; i < candidates.length; i++) {
+            const candidate = candidates[i];
+            if (i > 0) {
+              showOcrBanner(`模型繁忙，自動切換備用免費模型（${candidate}）…`, { loading: true });
+            }
+            try {
+              parsed = await callOpenAICompatibleVision(
+                'https://openrouter.ai/api/v1/chat/completions',
+                apiKey,
+                candidate,
+                payload.base64,
+                payload.mimeType,
+                true
+              );
+              usedModel = candidate;
+              lastErr = null;
+              break;
+            } catch (e) {
+              lastErr = e;
+              const retryable = /429|404/.test(e.message || '');
+              if (!retryable || i === candidates.length - 1) throw e;
+            }
+          }
+          if (lastErr) throw lastErr;
         } else if (provider === 'custom') {
           const customEndpoint = (state.settings.aiCustomEndpoint || '').trim();
           if (!customEndpoint) {
@@ -574,7 +602,7 @@
       }
 
       applyOcrResultToDraft(parsed);
-      showOcrBanner('單據識別完成！請核對項目名稱與價錢，然後點選「邊個食咗」。');
+      showOcrBanner(`單據識別完成（使用 ${usedModel}）！請核對項目名稱與價錢，然後點選「邊個食咗」。`);
       showToast('AI 單據識別完成！');
     } catch (err) {
       console.error('OCR Error:', err);

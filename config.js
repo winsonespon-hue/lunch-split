@@ -3,10 +3,9 @@
  * 預設設定檔 (config.js)
  * ============================================================================
  * 提示：
- * 1. 你可以在這裡留空，然後直接喺網頁內「設定」分頁輸入（會安全儲存喺瀏覽器 localStorage）。
- * 2. 若部署到公開嘅 GitHub Pages，建議將 GEMINI_API_KEY 及 PASSCODE 留空，
- *    避免將私密金鑰直接提交到公開 Repository！
- * 3. 若你部署在私密環境，亦可在這裡填寫預設值，打開網頁即自動套用。
+ * 1. 你可以在這裡留空，然後直接喺網頁內「設定與同步」分頁輸入（安全儲存於瀏覽器 localStorage）。
+ * 2. 若部署到公開嘅 GitHub Pages，請保持 API Key 及 PASSCODE 留空，
+ *    避免將私密金鑰提交到公開 Repository！
  * ============================================================================
  */
 window.APP_CONFIG = {
@@ -16,11 +15,17 @@ window.APP_CONFIG = {
   // 你喺 Apps Script 設定嘅自訂通行碼（Passcode）
   PASSCODE: '',
 
-  // Gemini Vision API Key（留空即可；可喺網頁「設定」輸入，或放喺 Apps Script 指令碼屬性中）
-  GEMINI_API_KEY: '',
+  // AI 單據識別供應商：'openrouter'（香港免 VPN 推薦）| 'gemini' | 'custom'
+  AI_PROVIDER: 'openrouter',
 
-  // Gemini 模型名稱（建議用 gemini-2.5-flash，速度快且支援多模態中文單據識別）
-  GEMINI_MODEL: 'gemini-2.5-flash',
+  // AI API Key（留空即可；請喺網頁「設定與同步」輸入，OpenRouter 以 sk-or-v1-... 開頭）
+  AI_API_KEY: '',
+
+  // 預設視覺識別模型（OpenRouter 格式）
+  AI_MODEL: 'google/gemini-2.5-flash',
+
+  // 自訂 OpenAI 相容端點（僅於 AI_PROVIDER === 'custom' 時使用）
+  AI_CUSTOM_ENDPOINT: '',
 
   // 預設顯示你自己的稱呼（用於標記「自己食」唔使追數）
   MY_NAME: '我',

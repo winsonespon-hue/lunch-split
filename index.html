@@ -311,7 +311,7 @@
         <div class="page-header">
           <div>
             <h2 id="settings-heading" class="page-title">設定與雲端同步</h2>
-            <p class="page-subtitle">連接你嘅 Google Sheets / Drive 後端及 Gemini Vision API</p>
+            <p class="page-subtitle">連接你嘅 Google Sheets / Drive 後端及 AI 視覺單據識別（OpenRouter / Gemini）</p>
           </div>
         </div>
 
@@ -341,28 +341,51 @@
             </div>
           </div>
 
-          <!-- Gemini Vision API Settings -->
+          <!-- AI Vision OCR Settings (OpenRouter / Gemini / Custom) -->
           <div class="card">
             <div class="section-heading">
-              <h3 class="section-title">Gemini Vision AI 單據識別設定</h3>
+              <h3 class="section-title">AI 單據識別設定（支援 OpenRouter 香港直連）</h3>
             </div>
             <div class="form-grid">
               <div class="field">
-                <label for="setting-gemini-key">Gemini API Key（選填／留空可改由 Apps Script 代呼）</label>
-                <input id="setting-gemini-key" class="input" type="password" placeholder="AIzaSy...（留空代表由後端或手動輸入）" autocomplete="off" />
-                <span class="field-hint">
-                  API Key 只會儲存在你嘅瀏覽器本機（localStorage），唔會寫入公開程式碼。你亦可以將 <code>GEMINI_API_KEY</code> 設喺 Apps Script 指令碼屬性中，由後端代為識別。
-                </span>
-              </div>
-              <div class="field">
-                <label for="setting-gemini-model">Gemini 模型名稱</label>
-                <select id="setting-gemini-model" class="select">
-                  <option value="gemini-2.5-flash">gemini-2.5-flash（推薦・快準省額度）</option>
-                  <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite（超快輕量）</option>
-                  <option value="gemini-2.5-pro">gemini-2.5-pro（複雜手寫單推薦）</option>
+                <label for="setting-ai-provider">AI 供應商</label>
+                <select id="setting-ai-provider" class="select">
+                  <option value="openrouter">OpenRouter（推薦・香港免 VPN 直連）</option>
+                  <option value="gemini">Google Gemini API（需支援地區）</option>
+                  <option value="custom">自訂 OpenAI 相容端點（智譜 / 通義千問等）</option>
                 </select>
               </div>
-              <button id="btn-save-ai-settings" class="btn btn-primary" type="button">儲存 AI 設定</button>
+
+              <div id="custom-endpoint-field" class="field" style="display:none;">
+                <label for="setting-ai-endpoint">自訂 API Endpoint URL（/chat/completions）</label>
+                <input id="setting-ai-endpoint" class="input" type="url" placeholder="https://open.bigmodel.cn/api/paas/v4/chat/completions" />
+              </div>
+
+              <div class="field">
+                <label id="label-ai-key" for="setting-ai-key">OpenRouter API Key</label>
+                <input id="setting-ai-key" class="input" type="password" placeholder="sk-or-v1-...（去 openrouter.ai/keys 免費建立）" autocomplete="off" />
+                <span id="hint-ai-key" class="field-hint">
+                  API Key 只會儲存喺你嘅瀏覽器本機（localStorage），唔會寫入公開程式碼。可前往 <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" style="color:var(--brand-primary); font-weight:700;">openrouter.ai/keys</a> 免費註冊並建立 Key。
+                </span>
+              </div>
+
+              <div class="field">
+                <label for="setting-ai-model-preset">快速揀選推薦視覺模型</label>
+                <select id="setting-ai-model-preset" class="select"></select>
+              </div>
+
+              <div class="field">
+                <label for="setting-ai-model">實際使用模型 ID（可自由修改）</label>
+                <input id="setting-ai-model" class="input" type="text" placeholder="例如：google/gemini-2.5-flash" />
+                <span class="field-hint">
+                  提示：揀 <code>:free</code> 結尾模型可免費試用；若免費模型暫時繁忙，可改用 <code>google/gemini-2.5-flash</code>（極平且繁體單據最準）或喺 OpenRouter 網站貼入最新免費視覺模型 ID。
+                </span>
+              </div>
+
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button id="btn-save-ai-settings" class="btn btn-primary" type="button" style="flex:1;">儲存 AI 設定</button>
+                <button id="btn-test-ai-key" class="btn btn-secondary" type="button">測試 API Key</button>
+              </div>
             </div>
           </div>
 

@@ -37,6 +37,26 @@
 
   // ==================== Storage Helpers ====================
 
+  const AI_MODEL_PRESETS = {
+    openrouter: [
+      { value: 'google/gemini-2.5-flash', label: 'google/gemini-2.5-flash（推薦・繁體單據最準極平）' },
+      { value: 'qwen/qwen2.5-vl-72b-instruct:free', label: 'qwen/qwen2.5-vl-72b-instruct:free（免費・中文視覺強）' },
+      { value: 'google/gemma-3-27b-it:free', label: 'google/gemma-3-27b-it:free（免費・輕量視覺）' },
+      { value: 'qwen/qwen2.5-vl-72b-instruct', label: 'qwen/qwen2.5-vl-72b-instruct（付費穩定版）' },
+      { value: 'openai/gpt-4o-mini', label: 'openai/gpt-4o-mini（快速穩定）' }
+    ],
+    gemini: [
+      { value: 'gemini-2.5-flash', label: 'gemini-2.5-flash（推薦・快準省額度）' },
+      { value: 'gemini-2.5-flash-lite', label: 'gemini-2.5-flash-lite（超快輕量）' },
+      { value: 'gemini-2.5-pro', label: 'gemini-2.5-pro（複雜手寫單推薦）' }
+    ],
+    custom: [
+      { value: 'glm-4v-flash', label: '智譜 glm-4v-flash（免費視覺模型）' },
+      { value: 'qwen-vl-plus', label: '阿里雲通義千問 qwen-vl-plus' },
+      { value: 'gpt-4o-mini', label: 'OpenAI gpt-4o-mini' }
+    ]
+  };
+
   function loadSettings() {
     let saved = {};
     try {
@@ -44,11 +64,19 @@
     } catch (e) {
       saved = {};
     }
+    const aiProvider = saved.aiProvider || DEFAULT_CFG.AI_PROVIDER || 'openrouter';
+    const legacyKey = saved.geminiApiKey ?? DEFAULT_CFG.GEMINI_API_KEY ?? '';
+    const aiApiKey = saved.aiApiKey ?? DEFAULT_CFG.AI_API_KEY ?? legacyKey;
+    const defaultModel = aiProvider === 'gemini' ? 'gemini-2.5-flash' : (DEFAULT_CFG.AI_MODEL || 'google/gemini-2.5-flash');
+    const aiModel = saved.aiModel || (aiProvider === 'gemini' ? saved.geminiModel : '') || defaultModel;
+
     return {
       gasUrl: saved.gasUrl ?? DEFAULT_CFG.GAS_WEBAPP_URL ?? '',
       passcode: saved.passcode ?? DEFAULT_CFG.PASSCODE ?? '',
-      geminiApiKey: saved.geminiApiKey ?? DEFAULT_CFG.GEMINI_API_KEY ?? '',
-      geminiModel: saved.geminiModel || DEFAULT_CFG.GEMINI_MODEL || 'gemini-2.5-flash',
+      aiProvider,
+      aiApiKey,
+      aiModel,
+      aiCustomEndpoint: saved.aiCustomEndpoint ?? DEFAULT_CFG.AI_CUSTOM_ENDPOINT ?? '',
       myName: saved.myName || DEFAULT_CFG.MY_NAME || '我',
       paymentNote: saved.paymentNote ?? DEFAULT_CFG.PAYMENT_NOTE ?? '方便嘅話可以 PayMe / FPS 過數畀我，唔該晒！🙏'
     };
@@ -313,13 +341,9 @@
     });
   }
 
-  async function callGeminiDirect(base64, mimeType) {
-    const apiKey = state.settings.geminiApiKey.trim();
-    const model = state.settings.geminiModel || 'gemini-2.5-flash';
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-    const promptText = [
-      '你係一位專精香港及亞洲餐廳收據嘅 OCR 記賬助手。請仔細分析呢張收據相片，並嚴格只輸出 JSON（不要加 markdown 代碼塊）。',
+  function buildReceiptOcrPrompt() {
+    return [
+      '你係一位專精香港及亞洲餐廳收據嘅 OCR 記賬助手。請仔細分析呢張收據相片，並嚴格只輸出 JSON（不要加 markdown 代碼塊或任何額外解釋文字）。',
       'JSON 結構必須如下：',
       '{',
       '  "restaurantName": "餐廳名稱（若睇唔清請留空字串）",',
@@ -339,6 +363,83 @@
       '4. discountAmount 填正數（例如減 $30 填 30）；無折扣填 0。',
       '5. 所有金額必須為純數字（不要帶 $ 符號）。'
     ].join('\n');
+  }
+
+  function extractJsonObject(rawText) {
+    const cleaned = String(rawText || '')
+      .replace(/```json\s*/gi, '')
+      .replace(/```/g, '')
+      .trim();
+    try {
+      return JSON.parse(cleaned);
+    } catch (e) {
+      const firstBrace = cleaned.indexOf('{');
+      const lastBrace = cleaned.lastIndexOf('}');
+      if (firstBrace !== -1 && lastBrace > firstBrace) {
+        return JSON.parse(cleaned.slice(firstBrace, lastBrace + 1));
+      }
+      throw new Error('無法解析 AI 回傳嘅 JSON 格式');
+    }
+  }
+
+  async function callOpenAICompatibleVision(endpoint, apiKey, model, base64, mimeType, isOpenRouter = false) {
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`
+    };
+    if (isOpenRouter) {
+      headers['HTTP-Referer'] = window.location.origin || 'https://lunchsplit.app';
+      headers['X-Title'] = 'LunchSplit';
+    }
+
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: buildReceiptOcrPrompt() },
+              {
+                type: 'image_url',
+                image_url: {
+                  url: `data:${mimeType};base64,${base64}`
+                }
+              }
+            ]
+          }
+        ]
+      })
+    });
+
+    if (!resp.ok) {
+      const errTxt = await resp.text();
+      if (resp.status === 401) throw new Error('API Key 無效或未正確複製 (401)');
+      if (resp.status === 402) throw new Error('帳戶餘額不足 (402)：可改選 :free 免費模型或增值少少');
+      if (resp.status === 429) throw new Error('免費模型暫時繁忙或超過速率限制 (429)，請稍候再試或改用其他模型');
+      if (resp.status === 404) throw new Error(`搵唔到模型「${model}」(404)，請喺設定更換其他模型 ID`);
+      throw new Error(`AI API 錯誤 (${resp.status})：${errTxt.slice(0, 180)}`);
+    }
+
+    const data = await resp.json();
+    const content = data?.choices?.[0]?.message?.content;
+    const rawText = Array.isArray(content)
+      ? content.map((part) => (typeof part === 'string' ? part : part.text || '')).join('\n')
+      : content;
+
+    if (!rawText) {
+      throw new Error('AI 沒有回傳任何識別文字');
+    }
+    return extractJsonObject(rawText);
+  }
+
+  async function callGeminiDirect(base64, mimeType) {
+    const apiKey = state.settings.aiApiKey.trim();
+    const model = state.settings.aiModel || 'gemini-2.5-flash';
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
     const resp = await fetch(endpoint, {
       method: 'POST',
@@ -347,7 +448,7 @@
         contents: [
           {
             parts: [
-              { text: promptText },
+              { text: buildReceiptOcrPrompt() },
               {
                 inline_data: {
                   mime_type: mimeType,
@@ -375,8 +476,7 @@
       throw new Error('Gemini 沒有回傳任何識別文字');
     }
 
-    const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
-    return JSON.parse(cleaned);
+    return extractJsonObject(rawText);
   }
 
   function showOcrBanner(message, { loading = false, isError = false } = {}) {
@@ -423,24 +523,52 @@
       return;
     }
 
-    const hasLocalKey = Boolean(state.settings.geminiApiKey && state.settings.geminiApiKey.trim());
+    const provider = state.settings.aiProvider || 'openrouter';
+    const apiKey = (state.settings.aiApiKey || '').trim();
+    const model = (state.settings.aiModel || '').trim() || (provider === 'gemini' ? 'gemini-2.5-flash' : 'google/gemini-2.5-flash');
+    const hasLocalKey = Boolean(apiKey);
     const hasCloud = isCloudConfigured();
 
     if (!hasLocalKey && !hasCloud) {
-      showOcrBanner('尚未填寫 Gemini API Key：請前往「設定與同步」輸入 API Key，或手動輸入食物項目。', { isError: true });
+      showOcrBanner('尚未填寫 AI API Key：請前往「設定與同步」輸入 OpenRouter API Key，或手動輸入食物項目。', { isError: true });
       return;
     }
 
-    showOcrBanner('Gemini Vision AI 正在分析單據（約需 3–8 秒）…', { loading: true });
+    const providerLabel = provider === 'openrouter' ? 'OpenRouter AI' : provider === 'gemini' ? 'Gemini AI' : '自訂視覺 AI';
+    showOcrBanner(`${providerLabel}（${model}）正在分析單據（約需 3–10 秒）…`, { loading: true });
     try {
       let parsed;
       if (hasLocalKey) {
-        parsed = await callGeminiDirect(payload.base64, payload.mimeType);
+        if (provider === 'openrouter') {
+          parsed = await callOpenAICompatibleVision(
+            'https://openrouter.ai/api/v1/chat/completions',
+            apiKey,
+            model,
+            payload.base64,
+            payload.mimeType,
+            true
+          );
+        } else if (provider === 'custom') {
+          const customEndpoint = (state.settings.aiCustomEndpoint || '').trim();
+          if (!customEndpoint) {
+            throw new Error('請先喺「設定與同步」填寫自訂 API Endpoint URL');
+          }
+          parsed = await callOpenAICompatibleVision(
+            customEndpoint,
+            apiKey,
+            model,
+            payload.base64,
+            payload.mimeType,
+            false
+          );
+        } else {
+          parsed = await callGeminiDirect(payload.base64, payload.mimeType);
+        }
       } else {
         const res = await gasPost('ocrReceipt', {
           imageBase64: payload.base64,
           mimeType: payload.mimeType,
-          model: state.settings.geminiModel || 'gemini-2.5-flash'
+          model
         });
         parsed = res.data;
       }
@@ -1528,11 +1656,49 @@
       .join('');
   }
 
+  function renderAiProviderFields(provider, currentModel) {
+    const prov = provider || 'openrouter';
+    const customWrap = document.getElementById('custom-endpoint-field');
+    const keyLabel = document.getElementById('label-ai-key');
+    const keyInput = document.getElementById('setting-ai-key');
+    const keyHint = document.getElementById('hint-ai-key');
+    const presetSelect = document.getElementById('setting-ai-model-preset');
+    const modelInput = document.getElementById('setting-ai-model');
+
+    customWrap.style.display = prov === 'custom' ? 'flex' : 'none';
+
+    if (prov === 'openrouter') {
+      keyLabel.textContent = 'OpenRouter API Key';
+      keyInput.placeholder = 'sk-or-v1-...（去 openrouter.ai/keys 免費建立）';
+      keyHint.innerHTML = 'API Key 只會儲存喺你嘅瀏覽器本機（localStorage），唔會寫入公開程式碼。可前往 <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" style="color:var(--brand-primary); font-weight:700;">openrouter.ai/keys</a> 免費註冊並建立 Key（香港免 VPN 直連）。';
+    } else if (prov === 'gemini') {
+      keyLabel.textContent = 'Google Gemini API Key';
+      keyInput.placeholder = 'AIzaSy...（需位於支援地區）';
+      keyHint.textContent = 'API Key 只會儲存喺瀏覽器本機（localStorage）；若於受限地區，請轉用 OpenRouter。';
+    } else {
+      keyLabel.textContent = '自訂供應商 API Key';
+      keyInput.placeholder = '輸入該平台嘅 Bearer API Key';
+      keyHint.textContent = '支援任何相容 OpenAI Chat Completions 視覺格式嘅供應商（例如智譜 AI、阿里雲通義千問、OpenAI）。';
+    }
+
+    const presets = AI_MODEL_PRESETS[prov] || AI_MODEL_PRESETS.openrouter;
+    presetSelect.innerHTML =
+      presets.map((p) => `<option value="${escapeHtml(p.value)}">${escapeHtml(p.label)}</option>`).join('') +
+      '<option value="__custom__">自訂其他模型 ID（於下方手動輸入）</option>';
+
+    const effectiveModel = currentModel || presets[0].value;
+    const matched = presets.some((p) => p.value === effectiveModel);
+    presetSelect.value = matched ? effectiveModel : '__custom__';
+    modelInput.value = effectiveModel;
+  }
+
   function renderSettings() {
     document.getElementById('setting-gas-url').value = state.settings.gasUrl;
     document.getElementById('setting-passcode').value = state.settings.passcode;
-    document.getElementById('setting-gemini-key').value = state.settings.geminiApiKey;
-    document.getElementById('setting-gemini-model').value = state.settings.geminiModel;
+    document.getElementById('setting-ai-provider').value = state.settings.aiProvider || 'openrouter';
+    document.getElementById('setting-ai-endpoint').value = state.settings.aiCustomEndpoint || '';
+    document.getElementById('setting-ai-key').value = state.settings.aiApiKey || '';
+    renderAiProviderFields(state.settings.aiProvider || 'openrouter', state.settings.aiModel);
     document.getElementById('setting-my-name').value = state.settings.myName;
     document.getElementById('setting-payment-note').value = state.settings.paymentNote;
 
@@ -1916,11 +2082,57 @@
 
     document.getElementById('btn-pull-cloud').addEventListener('click', () => syncPullFromCloud(false));
 
+    document.getElementById('setting-ai-provider').addEventListener('change', (e) => {
+      const nextProv = e.target.value;
+      const defaultModel = (AI_MODEL_PRESETS[nextProv] && AI_MODEL_PRESETS[nextProv][0]?.value) || '';
+      renderAiProviderFields(nextProv, defaultModel);
+    });
+
+    document.getElementById('setting-ai-model-preset').addEventListener('change', (e) => {
+      if (e.target.value && e.target.value !== '__custom__') {
+        document.getElementById('setting-ai-model').value = e.target.value;
+      }
+    });
+
+    document.getElementById('setting-ai-model').addEventListener('input', (e) => {
+      const prov = document.getElementById('setting-ai-provider').value;
+      const presets = AI_MODEL_PRESETS[prov] || [];
+      const val = e.target.value.trim();
+      document.getElementById('setting-ai-model-preset').value = presets.some((p) => p.value === val) ? val : '__custom__';
+    });
+
     document.getElementById('btn-save-ai-settings').addEventListener('click', () => {
-      state.settings.geminiApiKey = document.getElementById('setting-gemini-key').value.trim();
-      state.settings.geminiModel = document.getElementById('setting-gemini-model').value;
+      state.settings.aiProvider = document.getElementById('setting-ai-provider').value;
+      state.settings.aiCustomEndpoint = document.getElementById('setting-ai-endpoint').value.trim();
+      state.settings.aiApiKey = document.getElementById('setting-ai-key').value.trim();
+      state.settings.aiModel = document.getElementById('setting-ai-model').value.trim() || 'google/gemini-2.5-flash';
       saveSettingsLocal();
-      showToast('已儲存 Gemini AI 設定');
+      showToast('已儲存 AI 單據識別設定！');
+    });
+
+    document.getElementById('btn-test-ai-key').addEventListener('click', async () => {
+      const prov = document.getElementById('setting-ai-provider').value;
+      const apiKey = document.getElementById('setting-ai-key').value.trim();
+      if (!apiKey) {
+        showToast('請先貼上 API Key');
+        return;
+      }
+      if (prov === 'openrouter') {
+        showToast('正在驗證 OpenRouter API Key…');
+        try {
+          const resp = await fetch('https://openrouter.ai/api/v1/auth/key', {
+            headers: { Authorization: `Bearer ${apiKey}` }
+          });
+          if (!resp.ok) throw new Error(`驗證失敗 (HTTP ${resp.status})`);
+          const json = await resp.json();
+          const label = json?.data?.label ? `（${json.data.label}）` : '';
+          showToast(`OpenRouter API Key 有效${label}！可以直接影單識別`, 3500);
+        } catch (err) {
+          showToast(`OpenRouter Key 驗證失敗：${err.message}`, 4000);
+        }
+      } else {
+        showToast('已就緒！可直接去「影單分賬」上傳單據測試識別');
+      }
     });
 
     document.getElementById('btn-save-profile-settings').addEventListener('click', () => {

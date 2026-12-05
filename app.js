@@ -159,6 +159,48 @@
     localStorage.setItem(STORAGE_KEYS.BILLS, JSON.stringify(state.bills));
   }
 
+  const RATING_CAPTIONS = {
+    0: '未評分',
+    1: '1★ 伏・唔再去',
+    2: '2★ 一般般',
+    3: '3★ 正常飯堂',
+    4: '4★ 好食・會回頭',
+    5: '5★ 必食愛店！'
+  };
+
+  function parseBillMeta(bill) {
+    const rawNotes = String((bill && bill.notes) || '');
+    const distMatch = rawNotes.match(/\[地區:([^\]]+)\]/);
+    const rateMatch = rawNotes.match(/\[評分:([1-5])\]/);
+    const district = String((bill && bill.district) || (distMatch ? distMatch[1] : '')).trim();
+    const rawRate = Number((bill && bill.rating) || (rateMatch ? rateMatch[1] : 0));
+    const rating = rawRate >= 1 && rawRate <= 5 ? Math.round(rawRate) : 0;
+    const cleanNotes = rawNotes
+      .replace(/\s*\[地區:[^\]]+\]/g, '')
+      .replace(/\s*\[評分:[1-5]\]/g, '')
+      .trim();
+    return { district, rating, cleanNotes };
+  }
+
+  function composeBillNotes(cleanNotes, district, rating) {
+    const base = String(cleanNotes || '')
+      .replace(/\s*\[地區:[^\]]+\]/g, '')
+      .replace(/\s*\[評分:[1-5]\]/g, '')
+      .trim();
+    const tags = [];
+    const dist = String(district || '').trim();
+    const rate = Number(rating) || 0;
+    if (dist) tags.push(`[地區:${dist}]`);
+    if (rate >= 1 && rate <= 5) tags.push(`[評分:${Math.round(rate)}]`);
+    return [base, tags.join('')].filter(Boolean).join(' ');
+  }
+
+  function formatStarsDisplay(rating) {
+    const r = Math.round(Number(rating) || 0);
+    if (r < 1) return '';
+    return '★'.repeat(r) + '☆'.repeat(5 - r);
+  }
+
   function createEmptyDraft(myNameOverride) {
     const today = getTodayString();
     const myName = myNameOverride || (typeof state !== 'undefined' && state.settings && state.settings.myName) || DEFAULT_CFG.MY_NAME || '我';
@@ -166,6 +208,8 @@
       id: '',
       isEditing: false,
       restaurantName: '',
+      district: '',
+      rating: 0,
       date: today,
       notes: '',
       serviceChargeRate: 10,
@@ -397,6 +441,7 @@
       'JSON 結構必須如下：',
       '{',
       '  "restaurantName": "餐廳名稱（若睇唔清請留空字串）",',
+      '  "district": "餐廳所在香港地區（例如：觀塘、中環、尖沙咀、銅鑼灣，可從收據地址推斷；睇唔出留空字串）",',
       '  "date": "YYYY-MM-DD（若無日期請留空字串）",',
       '  "items": [',
       '    { "name": "食物或飲品名稱", "qty": 1, "unitPrice": 58 }',
@@ -656,6 +701,7 @@
   function applyOcrResultToDraft(ocr) {
     if (!ocr || typeof ocr !== 'object') return;
     if (ocr.restaurantName) state.draft.restaurantName = String(ocr.restaurantName).trim();
+    if (ocr.district) state.draft.district = String(ocr.district).trim();
     if (ocr.date && /^\d{4}-\d{2}-\d{2}$/.test(String(ocr.date))) {
       state.draft.date = String(ocr.date);
     }
@@ -704,6 +750,8 @@
     saveColleaguesLocal();
 
     state.draft.restaurantName = '太興燒味餐廳（中環店）';
+    state.draft.district = '中環';
+    state.draft.rating = 4;
     state.draft.date = getTodayString();
     state.draft.serviceChargeRate = 10;
     state.draft.discountType = 'amount';
@@ -721,7 +769,7 @@
       { id: uid('item'), name: '郊外油菜（大）', qty: 1, unitPrice: 22, diners: sampleDiners.slice() }
     ];
 
-    showOcrBanner('已載入模擬香港茶餐廳單據！你可以試下改價錢、點選 Share 同睇右邊/下面即時分賬。');
+    showOcrBanner('已載入模擬香港茶餐廳單據！你可以試下改價錢、點選 Share 同睇右邊/下面即時分賬及每人卡路里。');
     renderBillWorkspace();
     showToast('已載入模擬單據');
   }
@@ -755,13 +803,15 @@
     const serviceChargeAmount = round2(scBase * (scRate / 100));
     const totalAmount = round2(subtotal - discountAmount + serviceChargeAmount);
 
-    // 計算每人食物小計與明細清單
+    // 計算每人食物小計、明細清單，以及逐人估算卡路里 / 蛋白質
     const personMap = {};
     d.selectedDiners.forEach((name) => {
       personMap[name] = {
         colleagueName: name,
         isSelf: name === myName,
         foodSubtotal: 0,
+        kcal: 0,
+        protein: 0,
         itemsLines: []
       };
     });
@@ -776,10 +826,16 @@
       const perPersonShare = it.lineTotal / it.diners.length;
       const shareTag = it.diners.length > 1 ? ` (${it.diners.length}人Share)` : '';
       const qtyTag = it.qty > 1 ? ` ×${it.qty}` : '';
+      const est = estimateDishNutrition(it.name);
+      const portionQty = (it.qty || 1) / it.diners.length;
+      const perPersonKcal = est.kcal * portionQty;
+      const perPersonProtein = est.protein * portionQty;
 
       it.diners.forEach((name) => {
         if (!personMap[name]) return;
         personMap[name].foodSubtotal += perPersonShare;
+        personMap[name].kcal += perPersonKcal;
+        personMap[name].protein += perPersonProtein;
         personMap[name].itemsLines.push(`• ${it.name || '食物'}${qtyTag}${shareTag} ${formatMoney(perPersonShare)}`);
       });
     });
@@ -804,6 +860,8 @@
         serviceChargeShare: scShare,
         discountShare: discShare,
         finalAmount: finalAmt,
+        kcal: Math.round(p.kcal),
+        protein: round2(p.protein),
         paid,
         paidAt,
         itemsSummary: p.itemsLines.join('\n')
@@ -974,6 +1032,8 @@
       id: billId,
       date: d.date || getTodayString(),
       restaurantName: d.restaurantName.trim() || '未命名餐廳',
+      district: (d.district || '').trim(),
+      rating: Number(d.rating) || 0,
       subtotal: summary.subtotal,
       serviceChargeRate: summary.serviceChargeRate,
       serviceChargeAmount: summary.serviceChargeAmount,
@@ -984,7 +1044,7 @@
       payerName: state.settings.myName || '我',
       receiptUrl: d.existingReceiptUrl || '',
       receiptFileId: d.existingReceiptFileId || '',
-      notes: d.notes.trim(),
+      notes: composeBillNotes(d.notes, d.district, d.rating),
       createdAt: d.isEditing ? (state.bills.find((b) => b.id === billId)?.createdAt || nowIso) : nowIso,
       updatedAt: nowIso,
       items: nonEmptyItems.map((it) => ({
@@ -1128,12 +1188,15 @@
       (it.diners || []).forEach((n) => dinerNames.push(n));
     });
 
+    const meta = parseBillMeta(bill);
     state.draft = {
       id: bill.id,
       isEditing: true,
       restaurantName: bill.restaurantName || '',
+      district: meta.district,
+      rating: meta.rating,
       date: bill.date || getTodayString(),
-      notes: bill.notes || '',
+      notes: meta.cleanNotes,
       serviceChargeRate: Number(bill.serviceChargeRate || 0),
       discountType: bill.discountType || 'amount',
       discountValue: Number(bill.discountValue || 0),
@@ -1195,7 +1258,7 @@
         payerName: myName,
         receiptUrl: '',
         receiptFileId: '',
-        notes: '午市同事飯局（示範資料）',
+        notes: '午市同事飯局（示範資料） [地區:中環][評分:4]',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         items: [
@@ -1225,7 +1288,7 @@
         payerName: myName,
         receiptUrl: '',
         receiptFileId: '',
-        notes: '免加一（示範資料）',
+        notes: '免加一（示範資料） [地區:觀塘][評分:5]',
         createdAt: new Date(Date.now() - 86400000 * 2).toISOString(),
         updatedAt: new Date(Date.now() - 86400000 * 2).toISOString(),
         items: [
@@ -1437,8 +1500,10 @@
 
     document.getElementById('new-bill-heading').textContent = d.isEditing ? '編輯賬單及重新分賬' : '影單及快速分賬';
     document.getElementById('bill-restaurant').value = d.restaurantName;
+    document.getElementById('bill-district').value = d.district || '';
     document.getElementById('bill-date').value = d.date;
     document.getElementById('bill-notes').value = d.notes;
+    renderStarRatingControl(d.rating || 0);
     document.getElementById('input-sc-rate').value = d.serviceChargeRate;
     document.getElementById('select-discount-type').value = d.discountType;
     document.getElementById('input-discount-val').value = d.discountValue;
@@ -1575,6 +1640,75 @@
       : '目前為本機儲存模式；前往「設定同步」連接 Apps Script 後即可跨裝置雲端同步。';
   }
 
+  function renderStarRatingControl(rating) {
+    const r = Number(rating) || 0;
+    document.querySelectorAll('#bill-rating-stars .star-btn').forEach((btn) => {
+      const starVal = Number(btn.dataset.star);
+      btn.classList.toggle('active', starVal <= r);
+    });
+    const cap = document.getElementById('bill-rating-caption');
+    if (cap) cap.textContent = RATING_CAPTIONS[r] || '未評分';
+  }
+
+  /**
+   * 逐張單、逐位食客精準計算個人卡路里（kcal）與蛋白質（g）
+   */
+  function calculateBillNutritionByPerson(bill) {
+    const items = Array.isArray(bill.items) ? bill.items : [];
+    const splits = Array.isArray(bill.splits) ? bill.splits : [];
+    const myName = state.settings.myName || '我';
+    const byPerson = {};
+
+    const ensurePerson = (name, isSelfFlag) => {
+      if (!byPerson[name]) {
+        byPerson[name] = {
+          name,
+          isSelf: Boolean(isSelfFlag || name === myName),
+          kcal: 0,
+          protein: 0,
+          dishes: []
+        };
+      }
+      if (isSelfFlag) byPerson[name].isSelf = true;
+      return byPerson[name];
+    };
+
+    splits.forEach((sp) => {
+      if (sp.colleagueName) ensurePerson(sp.colleagueName, sp.isSelf);
+    });
+
+    items.forEach((it) => {
+      const diners = Array.isArray(it.diners) ? it.diners : [];
+      if (diners.length === 0) return;
+      const shareCount = diners.length;
+      const qty = Math.max(1, Number(it.qty) || 1);
+      const portionQty = qty / shareCount;
+      const est = estimateDishNutrition(it.name);
+      const k = est.kcal * portionQty;
+      const p = est.protein * portionQty;
+
+      diners.forEach((dinerName) => {
+        const rec = ensurePerson(dinerName, dinerName === myName);
+        rec.kcal += k;
+        rec.protein += p;
+        rec.dishes.push({
+          name: it.name || '食物',
+          qty,
+          shareCount,
+          kcal: Math.round(k),
+          protein: round2(p)
+        });
+      });
+    });
+
+    Object.values(byPerson).forEach((rec) => {
+      rec.kcal = Math.round(rec.kcal);
+      rec.protein = round2(rec.protein);
+    });
+
+    return byPerson;
+  }
+
   function renderLiveSplitSummary() {
     const summary = calculateDraftSummary();
     const d = state.draft;
@@ -1623,6 +1757,10 @@
                 ${sp.isSelf ? '<span class="self-badge">自己食・免追數</span>' : ''}
               </div>
               <div class="split-person-detail num">${parts.join(' · ')}</div>
+              <div class="person-nutri-line">
+                <span class="meta-pill kcal num">🔥 約 ${sp.kcal || 0} kcal</span>
+                <span class="meta-pill protein num">💪 蛋白質 ${sp.protein || 0} g</span>
+              </div>
             </div>
             <div class="split-person-total num">${formatMoney(sp.finalAmount)}</div>
           </div>
@@ -1635,10 +1773,12 @@
     const q = state.historyQuery.trim().toLowerCase();
     const filtered = state.bills.filter((b) => {
       if (!q) return true;
+      const meta = parseBillMeta(b);
       const inRest = (b.restaurantName || '').toLowerCase().includes(q);
+      const inDist = (meta.district || '').toLowerCase().includes(q);
       const inDate = (b.date || '').toLowerCase().includes(q);
       const inDiners = (b.splits || []).some((s) => (s.colleagueName || '').toLowerCase().includes(q));
-      return inRest || inDate || inDiners;
+      return inRest || inDist || inDate || inDiners;
     });
 
     const container = document.getElementById('history-list-container');
@@ -1647,7 +1787,7 @@
         <div class="empty-state">
           <div class="empty-icon">🧾</div>
           <h3 class="empty-title">${q ? '搵唔到相關賬單' : '暫時未有歷史賬單'}</h3>
-          <p class="empty-desc">${q ? '試下搜尋其他餐廳名或同事名。' : '去「影單分賬」記低你第一餐同事飯局！'}</p>
+          <p class="empty-desc">${q ? '試下搜尋其他餐廳名、地區或同事名。' : '去「影單分賬」記低你第一餐同事飯局！'}</p>
         </div>
       `;
       return;
@@ -1655,6 +1795,8 @@
 
     container.innerHTML = filtered
       .map((bill) => {
+        const meta = parseBillMeta(bill);
+        const nutritionMap = calculateBillNutritionByPerson(bill);
         const isOpen = state.expandedHistoryBills.has(bill.id);
         const others = (bill.splits || []).filter((s) => !s.isSelf && s.finalAmount > 0);
         const paidCount = others.filter((s) => s.paid).length;
@@ -1662,12 +1804,17 @@
 
         const splitsRows = (bill.splits || [])
           .map((sp) => {
+            const nutri = nutritionMap[sp.colleagueName] || { kcal: 0, protein: 0 };
             return `
               <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; padding:8px 0; border-bottom:1px dashed var(--border-subtle);">
                 <div>
                   <strong style="font-size:14px;">${escapeHtml(sp.colleagueName)}</strong>
                   ${sp.isSelf ? '<span class="self-badge" style="margin-left:6px;">自己</span>' : ''}
                   <div class="field-hint">${escapeHtml(sp.itemsSummary || '').replace(/\n/g, ' / ')}</div>
+                  <div class="person-nutri-line">
+                    <span class="meta-pill kcal num">🔥 約 ${nutri.kcal} kcal</span>
+                    <span class="meta-pill protein num">💪 蛋白質 ${nutri.protein} g</span>
+                  </div>
                 </div>
                 <div style="display:flex; align-items:center; gap:10px; flex-shrink:0;">
                   <strong class="num">${formatMoney(sp.finalAmount)}</strong>
@@ -1695,8 +1842,10 @@
           <article class="bill-card">
             <div class="bill-card-head" data-action="toggle-history-bill" data-bill-id="${escapeHtml(bill.id)}">
               <div>
-                <div class="bill-restaurant" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <div class="bill-restaurant" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                   <span>${escapeHtml(bill.restaurantName)}</span>
+                  ${meta.district ? `<span class="district-pill">📍 ${escapeHtml(meta.district)}</span>` : ''}
+                  ${meta.rating ? `<span class="rating-pill">★ ${meta.rating}</span>` : ''}
                   <a class="openrice-link" href="${escapeHtml(buildOpenRiceUrl(bill.restaurantName))}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">OpenRice ↗</a>
                 </div>
                 <div class="bill-date-row">
@@ -1713,7 +1862,7 @@
               </div>
             </div>
             <div class="bill-card-body ${isOpen ? 'open' : ''}">
-              ${bill.notes ? `<div class="field-hint">備註：${escapeHtml(bill.notes)}</div>` : ''}
+              ${meta.cleanNotes ? `<div class="field-hint">備註：${escapeHtml(meta.cleanNotes)}</div>` : ''}
               <div>${splitsRows}</div>
               <div class="bill-detail-actions">
                 ${
@@ -1853,6 +2002,8 @@
     const entries = [];
 
     state.bills.forEach((bill) => {
+      const meta = parseBillMeta(bill);
+      const nutritionByPerson = calculateBillNutritionByPerson(bill);
       const bDate = String(bill.date || '').slice(0, 10);
       if (startDate && bDate < startDate) return;
       if (endDate && bDate > endDate) return;
@@ -1909,6 +2060,9 @@
         bill,
         date: bDate,
         restaurantName: (bill.restaurantName || '未命名餐廳').trim(),
+        district: meta.district,
+        rating: meta.rating,
+        cleanNotes: meta.cleanNotes,
         openRiceUrl: buildOpenRiceUrl(bill.restaurantName || '餐廳'),
         totalAmount: round2(Number(bill.totalAmount) || 0),
         mySpend,
@@ -1916,7 +2070,8 @@
         companions,
         myItems,
         myKcal: Math.round(myKcal),
-        myProtein: round2(myProtein)
+        myProtein: round2(myProtein),
+        nutritionByPerson
       });
     });
 
@@ -1941,13 +2096,17 @@
     const avgKcalPct = rda.kcal > 0 ? Math.round((avgKcal / rda.kcal) * 100) : 0;
     const avgProteinPct = rda.protein > 0 ? Math.round((avgProtein / rda.protein) * 100) : 0;
 
-    // 常去餐廳排行統計
+    // 常去餐廳排行統計（含地區與平均星級）
     const restMap = {};
     entries.forEach((e) => {
       const key = e.restaurantName;
       if (!restMap[key]) {
         restMap[key] = {
           restaurantName: key,
+          district: e.district || '',
+          ratingSum: 0,
+          ratingCount: 0,
+          avgRating: 0,
           openRiceUrl: e.openRiceUrl,
           visits: 0,
           mySpend: 0,
@@ -1958,6 +2117,14 @@
       restMap[key].visits++;
       restMap[key].mySpend = round2(restMap[key].mySpend + e.mySpend);
       restMap[key].totalSpend = round2(restMap[key].totalSpend + e.totalAmount);
+      if (e.district && (!restMap[key].district || e.date >= restMap[key].lastDate)) {
+        restMap[key].district = e.district;
+      }
+      if (e.rating > 0) {
+        restMap[key].ratingSum += e.rating;
+        restMap[key].ratingCount++;
+        restMap[key].avgRating = Math.round((restMap[key].ratingSum / restMap[key].ratingCount) * 10) / 10;
+      }
       if (e.date > restMap[key].lastDate) restMap[key].lastDate = e.date;
     });
 
@@ -1992,7 +2159,181 @@
     };
   }
 
+  // ==================== Random Restaurant Picker ("今日唔知食乜好？") ====================
+
+  let lastPickedRestaurantName = '';
+  let pickerSpinTimer = null;
+
+  function getAllRestaurantsCatalog() {
+    const myName = state.settings.myName || '我';
+    const map = {};
+
+    state.bills.forEach((bill) => {
+      const name = String(bill.restaurantName || '').trim();
+      if (!name || name === '未命名餐廳') return;
+      const meta = parseBillMeta(bill);
+      const splits = Array.isArray(bill.splits) ? bill.splits : [];
+      const mySplit = splits.find((s) => s.isSelf) || splits.find((s) => s.colleagueName === myName);
+      const mySpend = mySplit ? Number(mySplit.finalAmount || 0) : 0;
+      const bDate = String(bill.date || '').slice(0, 10);
+
+      if (!map[name]) {
+        map[name] = {
+          restaurantName: name,
+          district: meta.district || '',
+          ratingSum: 0,
+          ratingCount: 0,
+          avgRating: 0,
+          visits: 0,
+          mySpendSum: 0,
+          avgMySpend: 0,
+          lastDate: bDate,
+          openRiceUrl: buildOpenRiceUrl(name)
+        };
+      }
+
+      const rec = map[name];
+      rec.visits++;
+      rec.mySpendSum = round2(rec.mySpendSum + mySpend);
+      rec.avgMySpend = round2(rec.mySpendSum / rec.visits);
+      if (meta.district && (!rec.district || bDate >= rec.lastDate)) {
+        rec.district = meta.district;
+      }
+      if (meta.rating > 0) {
+        rec.ratingSum += meta.rating;
+        rec.ratingCount++;
+        rec.avgRating = Math.round((rec.ratingSum / rec.ratingCount) * 10) / 10;
+      }
+      if (bDate > rec.lastDate) rec.lastDate = bDate;
+    });
+
+    return Object.values(map).sort((a, b) => b.avgRating - a.avgRating || b.visits - a.visits);
+  }
+
+  function getFilteredPickerCandidates() {
+    const catalog = getAllRestaurantsCatalog();
+    const selDist = document.getElementById('picker-district')?.value || 'all';
+    const minRating = Number(document.getElementById('picker-min-rating')?.value || 0);
+
+    return catalog.filter((r) => {
+      if (selDist === '__untagged__') {
+        if (r.district) return false;
+      } else if (selDist !== 'all') {
+        if (r.district !== selDist) return false;
+      }
+      if (minRating > 0 && r.avgRating < minRating) return false;
+      return true;
+    });
+  }
+
+  function renderRandomPicker() {
+    const distSelect = document.getElementById('picker-district');
+    const countEl = document.getElementById('picker-candidate-count');
+    const spinBtn = document.getElementById('btn-spin-restaurant');
+    if (!distSelect || !countEl || !spinBtn) return;
+
+    const catalog = getAllRestaurantsCatalog();
+    const prevValue = distSelect.value || 'all';
+
+    // 整理全部出現過嘅地區及餐廳數量
+    const distCounts = {};
+    let untaggedCount = 0;
+    catalog.forEach((r) => {
+      if (r.district) {
+        distCounts[r.district] = (distCounts[r.district] || 0) + 1;
+      } else {
+        untaggedCount++;
+      }
+    });
+
+    const sortedDistricts = Object.keys(distCounts).sort((a, b) => distCounts[b] - distCounts[a]);
+    let optionsHtml = `<option value="all">全部地區（共 ${catalog.length} 間）</option>`;
+    sortedDistricts.forEach((d) => {
+      optionsHtml += `<option value="${escapeHtml(d)}">📍 ${escapeHtml(d)}（${distCounts[d]} 間）</option>`;
+    });
+    if (untaggedCount > 0) {
+      optionsHtml += `<option value="__untagged__">未標記地區（${untaggedCount} 間）</option>`;
+    }
+
+    distSelect.innerHTML = optionsHtml;
+    const hasPrev = [...distSelect.options].some((o) => o.value === prevValue);
+    distSelect.value = hasPrev ? prevValue : 'all';
+
+    const candidates = getFilteredPickerCandidates();
+    countEl.textContent = `符合條件：${candidates.length} 間餐廳`;
+    countEl.style.color = candidates.length > 0 ? 'var(--brand-primary)' : 'var(--amber-primary)';
+    spinBtn.disabled = candidates.length === 0;
+  }
+
+  function renderPickerWinnerCard(rest, isSpinning = false) {
+    const box = document.getElementById('picker-result-box');
+    const content = document.getElementById('picker-result-content');
+    if (!box || !content) return;
+
+    box.classList.add('visible');
+    box.classList.toggle('spinning', isSpinning);
+
+    if (isSpinning) {
+      content.innerHTML = `
+        <div class="field-hint" style="font-weight:700; color:var(--amber-primary);">🎲 幫你隨機抽緊好食飯堂…</div>
+        <div class="picker-winner-name">${escapeHtml(rest.restaurantName)}</div>
+      `;
+      return;
+    }
+
+    content.innerHTML = `
+      <div class="field-hint" style="font-weight:700; color:var(--brand-primary);">🎉 今日就食呢間！</div>
+      <div class="picker-winner-name">${escapeHtml(rest.restaurantName)}</div>
+      <div class="picker-winner-meta">
+        ${rest.district ? `<span class="district-pill">📍 ${escapeHtml(rest.district)}</span>` : '<span class="meta-pill">未標記地區</span>'}
+        ${rest.avgRating > 0 ? `<span class="rating-pill">${formatStarsDisplay(rest.avgRating)} ${rest.avgRating}★</span>` : '<span class="meta-pill">未評分</span>'}
+        <span class="meta-pill num">去過 ${rest.visits} 次</span>
+        ${rest.avgMySpend > 0 ? `<span class="meta-pill num">人均約 ${formatMoney(rest.avgMySpend)}</span>` : ''}
+        ${rest.lastDate ? `<span class="meta-pill">上次：${escapeHtml(rest.lastDate)}</span>` : ''}
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <a class="btn btn-sm btn-primary" href="${escapeHtml(rest.openRiceUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">去 OpenRice 睇地址 / 食評 ↗</a>
+        <button id="btn-respin-restaurant" class="btn btn-sm btn-outline" type="button">再抽過另一間 🎲</button>
+      </div>
+    `;
+
+    document.getElementById('btn-respin-restaurant')?.addEventListener('click', spinRandomRestaurant);
+  }
+
+  function spinRandomRestaurant() {
+    const candidates = getFilteredPickerCandidates();
+    if (candidates.length === 0) {
+      showToast('目前篩選條件下冇符合嘅餐廳，試下調低最低評分或揀「全部地區」！');
+      return;
+    }
+
+    clearInterval(pickerSpinTimer);
+
+    // 盡量避免連續兩次抽中同一間（當候選 >= 2 間）
+    let pool = candidates;
+    if (candidates.length > 1 && lastPickedRestaurantName) {
+      const alt = candidates.filter((c) => c.restaurantName !== lastPickedRestaurantName);
+      if (alt.length > 0) pool = alt;
+    }
+    const winner = pool[Math.floor(Math.random() * pool.length)];
+
+    let ticks = 0;
+    const totalTicks = candidates.length > 1 ? 8 : 3;
+    pickerSpinTimer = setInterval(() => {
+      ticks++;
+      if (ticks < totalTicks) {
+        const preview = candidates[Math.floor(Math.random() * candidates.length)];
+        renderPickerWinnerCard(preview, true);
+      } else {
+        clearInterval(pickerSpinTimer);
+        lastPickedRestaurantName = winner.restaurantName;
+        renderPickerWinnerCard(winner, false);
+      }
+    }, 80);
+  }
+
   function renderReport() {
+    renderRandomPicker();
     const r = computeDiningReportData();
 
     // 同步控制項狀態
@@ -2047,9 +2388,11 @@
           return `
             <div class="top-rest-item">
               <div class="top-rest-head">
-                <div style="display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap;">
+                <div style="display:flex; align-items:center; gap:6px; min-width:0; flex-wrap:wrap;">
                   <span class="rank-badge ${rankClass}">#${idx + 1}</span>
                   <strong style="font-size:14.5px;">${escapeHtml(rest.restaurantName)}</strong>
+                  ${rest.district ? `<span class="district-pill">📍 ${escapeHtml(rest.district)}</span>` : ''}
+                  ${rest.avgRating > 0 ? `<span class="rating-pill">★ ${rest.avgRating}</span>` : ''}
                   <a class="openrice-link" href="${escapeHtml(rest.openRiceUrl)}" target="_blank" rel="noopener noreferrer">OpenRice ↗</a>
                 </div>
                 <strong class="num" style="font-size:14px; color:var(--brand-primary); flex-shrink:0;">${rest.visits} 次</strong>
@@ -2067,7 +2410,7 @@
         .join('');
     }
 
-    // 渲染食飯足跡時間軸
+    // 渲染食飯足跡時間軸（含逐張單、逐位食客營養統計）
     const timelineEl = document.getElementById('report-timeline-list');
     if (r.entries.length === 0) {
       timelineEl.innerHTML = `
@@ -2091,16 +2434,42 @@
                 .join('、')
             : '（此單沒有標記個人食物明細）';
 
+        // 逐位同枱食客嘅花費、食咗咩同估算卡路里/蛋白質
+        const perPersonRows = (bill.splits || [])
+          .map((sp) => {
+            const pNutri = entry.nutritionByPerson[sp.colleagueName] || { kcal: 0, protein: 0, dishes: [] };
+            const dishListStr = pNutri.dishes.length > 0
+              ? pNutri.dishes.map((d) => `${d.name}${d.shareCount > 1 ? `(${d.shareCount}人Share)` : ''}`).join('、')
+              : (sp.itemsSummary || '').replace(/\n/g, ' / ');
+            return `
+              <div class="per-person-nutri-row">
+                <div>
+                  <strong style="font-size:13.5px;">${escapeHtml(sp.colleagueName)}</strong>
+                  ${sp.isSelf ? '<span class="self-badge" style="margin-left:5px;">自己</span>' : ''}
+                  <div class="field-hint" style="margin-top:2px;">${escapeHtml(dishListStr || '無項目明細')}</div>
+                  <div class="person-nutri-line">
+                    <span class="meta-pill kcal num">🔥 約 ${pNutri.kcal} kcal</span>
+                    <span class="meta-pill protein num">💪 蛋白質 ${pNutri.protein} g</span>
+                  </div>
+                </div>
+                <strong class="num" style="font-size:14px; color:var(--brand-primary); flex-shrink:0;">${formatMoney(sp.finalAmount)}</strong>
+              </div>
+            `;
+          })
+          .join('');
+
         const allItemsRows = (bill.items || [])
           .map((it) => {
             const dinersStr = Array.isArray(it.diners) && it.diners.length > 0 ? it.diners.join('、') : '未分配';
+            const est = estimateDishNutrition(it.name);
+            const qty = Math.max(1, Number(it.qty) || 1);
             return `
               <div class="timeline-item-row">
                 <div>
-                  <strong>${escapeHtml(it.name || '食物')}</strong>${it.qty > 1 ? ` ×${it.qty}` : ''}
-                  <div class="field-hint">食客：${escapeHtml(dinersStr)}</div>
+                  <strong>${escapeHtml(it.name || '食物')}</strong>${qty > 1 ? ` ×${qty}` : ''}
+                  <div class="field-hint">食客：${escapeHtml(dinersStr)} · 整碟約 ${Math.round(est.kcal * qty)} kcal / 蛋白 ${round2(est.protein * qty)}g</div>
                 </div>
-                <strong class="num">${formatMoney(it.lineTotal ?? (it.qty || 1) * (it.unitPrice || 0))}</strong>
+                <strong class="num">${formatMoney(it.lineTotal ?? qty * (it.unitPrice || 0))}</strong>
               </div>
             `;
           })
@@ -2111,8 +2480,10 @@
             <div class="timeline-head" data-action="toggle-report-bill" data-bill-id="${escapeHtml(bill.id)}">
               <div class="timeline-top">
                 <div>
-                  <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                     <strong style="font-size:15px;">${escapeHtml(entry.restaurantName)}</strong>
+                    ${entry.district ? `<span class="district-pill">📍 ${escapeHtml(entry.district)}</span>` : ''}
+                    ${entry.rating ? `<span class="rating-pill">★ ${entry.rating}</span>` : ''}
                     <a class="openrice-link" href="${escapeHtml(entry.openRiceUrl)}" target="_blank" rel="noopener noreferrer" data-stop-expand="1">OpenRice ↗</a>
                   </div>
                   <div class="field-hint" style="margin-top:2px;">
@@ -2130,15 +2501,26 @@
               </div>
 
               <div class="timeline-meta-chips">
-                <span class="meta-pill kcal num">🔥 約 ${entry.myKcal} kcal</span>
-                <span class="meta-pill protein num">💪 蛋白質 ${entry.myProtein} g</span>
-                <span class="meta-pill" style="margin-left:auto;">${isOpen ? '收起明細 ▴' : '展開全單明細 ▾'}</span>
+                <span class="meta-pill kcal num">🔥 我約 ${entry.myKcal} kcal</span>
+                <span class="meta-pill protein num">💪 我蛋白質 ${entry.myProtein} g</span>
+                <span class="meta-pill" style="margin-left:auto;">${isOpen ? '收起明細 ▴' : '睇每人營養與全單 ▾'}</span>
               </div>
             </div>
 
             <div class="timeline-body ${isOpen ? 'open' : ''}">
-              ${bill.notes ? `<div class="field-hint">備註：${escapeHtml(bill.notes)}</div>` : ''}
-              <div>${allItemsRows || '<div class="field-hint">無項目明細</div>'}</div>
+              ${entry.cleanNotes ? `<div class="field-hint">備註：${escapeHtml(entry.cleanNotes)}</div>` : ''}
+              ${
+                perPersonRows
+                  ? `<div>
+                      <div style="font-size:12px; font-weight:800; color:var(--ink-secondary); margin-bottom:6px;">👥 今餐每人花費及營養統計（按各人所點份量計算）</div>
+                      <div class="per-person-box">${perPersonRows}</div>
+                    </div>`
+                  : ''
+              }
+              <div>
+                <div style="font-size:12px; font-weight:800; color:var(--ink-secondary); margin-bottom:4px;">🍽️ 全單食物明細</div>
+                ${allItemsRows || '<div class="field-hint">無項目明細</div>'}
+              </div>
               <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding-top:8px; border-top:1px dashed var(--border-subtle); font-size:12.5px; color:var(--ink-secondary);">
                 <span class="num">小計 ${formatMoney(bill.subtotal)} · 加一(${bill.serviceChargeRate || 0}%) +${formatMoney(bill.serviceChargeAmount)} · 折扣 -${formatMoney(bill.discountAmount)}</span>
                 ${
@@ -2172,7 +2554,9 @@
     if (r.topRestaurants.length > 0) {
       lines.push(`【常去餐廳排行】`);
       r.topRestaurants.forEach((rest, idx) => {
-        lines.push(`${idx + 1}. ${rest.restaurantName} — ${rest.visits} 次｜我花費 ${formatMoney(rest.mySpend)}（全單 ${formatMoney(rest.totalSpend)}）`);
+        const distTag = rest.district ? ` [${rest.district}]` : '';
+        const starTag = rest.avgRating > 0 ? ` ★${rest.avgRating}` : '';
+        lines.push(`${idx + 1}. ${rest.restaurantName}${distTag}${starTag} — ${rest.visits} 次｜我花費 ${formatMoney(rest.mySpend)}（全單 ${formatMoney(rest.totalSpend)}）`);
       });
       lines.push(``);
     }
@@ -2180,12 +2564,14 @@
     if (r.entries.length > 0) {
       lines.push(`【食飯足跡明細】`);
       r.entries.forEach((e) => {
+        const distTag = e.district ? ` [${e.district}]` : '';
+        const starTag = e.rating ? ` ★${e.rating}` : '';
         const comp = e.companions.length > 0 ? `同枱：${e.companions.join('、')}` : '自己食';
         const dishes = e.myItems.length > 0
           ? e.myItems.map((it) => `${it.name}${it.shareCount > 1 ? `(${it.shareCount}人Share)` : ''}`).join('、')
           : '無個人項目';
-        lines.push(`• ${e.date}｜${e.restaurantName}（${comp}）`);
-        lines.push(`  餸菜：${dishes}`);
+        lines.push(`• ${e.date}｜${e.restaurantName}${distTag}${starTag}（${comp}）`);
+        lines.push(`  我食咗：${dishes}`);
         lines.push(`  個人花費：${formatMoney(e.mySpend)}（全單 ${formatMoney(e.totalAmount)}）｜約 ${e.myKcal} kcal / 蛋白質 ${e.myProtein}g`);
       });
     }
@@ -2203,6 +2589,8 @@
     const headers = [
       '日期',
       '餐廳名稱',
+      '地區',
+      '評分(1-5星)',
       '同枱同事',
       '我點的食物',
       '全單金額(HKD)',
@@ -2221,13 +2609,15 @@
       return [
         e.date,
         e.restaurantName,
+        e.district || '',
+        e.rating || '',
         e.companions.join('、'),
         dishes,
         e.totalAmount,
         e.mySpend,
         e.myKcal,
         e.myProtein,
-        e.bill.notes || '',
+        e.cleanNotes || '',
         e.openRiceUrl,
         e.bill.receiptUrl || ''
       ].map(csvEscape).join(',');
@@ -2381,6 +2771,11 @@
     document.getElementById('hero-new-bill-btn').addEventListener('click', () => {
       switchView('new-bill');
     });
+    document.getElementById('btn-quick-random-lunch')?.addEventListener('click', () => {
+      switchView('report');
+      renderRandomPicker();
+      document.getElementById('random-picker-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
 
     document.querySelectorAll('[data-filter]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2459,6 +2854,16 @@
     // Bill info inputs
     document.getElementById('bill-restaurant').addEventListener('input', (e) => {
       state.draft.restaurantName = e.target.value;
+    });
+    document.getElementById('bill-district').addEventListener('input', (e) => {
+      state.draft.district = e.target.value;
+    });
+    document.getElementById('bill-rating-stars').addEventListener('click', (e) => {
+      const btn = e.target.closest('.star-btn');
+      if (!btn) return;
+      const clicked = Number(btn.dataset.star) || 0;
+      state.draft.rating = state.draft.rating === clicked ? 0 : clicked;
+      renderStarRatingControl(state.draft.rating);
     });
     document.getElementById('bill-date').addEventListener('change', (e) => {
       state.draft.date = e.target.value;
@@ -2739,6 +3144,23 @@
       renderAll();
       showToast('已儲存個人稱呼、性別標準及追數範本');
     });
+
+    // Random Restaurant Picker Controls
+    ['picker-district', 'picker-min-rating'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('change', () => {
+        const candidates = getFilteredPickerCandidates();
+        const countEl = document.getElementById('picker-candidate-count');
+        const spinBtn = document.getElementById('btn-spin-restaurant');
+        if (countEl) {
+          countEl.textContent = `符合條件：${candidates.length} 間餐廳`;
+          countEl.style.color = candidates.length > 0 ? 'var(--brand-primary)' : 'var(--amber-primary)';
+        }
+        if (spinBtn) spinBtn.disabled = candidates.length === 0;
+        document.getElementById('picker-result-box')?.classList.remove('visible');
+      });
+    });
+
+    document.getElementById('btn-spin-restaurant')?.addEventListener('click', spinRandomRestaurant);
 
     // Dining History Report Controls
     document.querySelectorAll('[data-report-preset]').forEach((btn) => {

@@ -130,11 +130,12 @@
 
       <!-- ==================== VIEW 1: 追數總覽 (Dashboard) ==================== -->
       <section id="view-dashboard" class="view-panel active" aria-labelledby="dashboard-heading">
-        <div class="page-header">
+        <div class="page-header" style="flex-wrap:wrap;">
           <div>
             <h1 id="dashboard-heading" class="page-title">未收款總覽</h1>
             <p class="page-subtitle">按同事整合未找數明細，一鍵複製 WhatsApp 追數訊息</p>
           </div>
+          <button id="btn-quick-random-lunch" class="btn btn-sm btn-outline" type="button">🎲 唔知食乜好？</button>
         </div>
 
         <div class="hero-summary">
@@ -245,6 +246,56 @@
                 <div class="field">
                   <label for="bill-date">用餐日期</label>
                   <input id="bill-date" class="input" type="date" />
+                </div>
+              </div>
+
+              <div class="form-grid two-col" style="margin-top:12px;">
+                <div class="field">
+                  <label for="bill-district">餐廳地區（可揀選或自打）</label>
+                  <input id="bill-district" class="input" type="text" list="hk-districts-list" placeholder="例如：觀塘、中環、尖沙咀" />
+                  <datalist id="hk-districts-list">
+                    <option value="觀塘"></option>
+                    <option value="九龍灣"></option>
+                    <option value="尖沙咀"></option>
+                    <option value="旺角"></option>
+                    <option value="荔枝角"></option>
+                    <option value="長沙灣"></option>
+                    <option value="深水埗"></option>
+                    <option value="油麻地"></option>
+                    <option value="紅磡"></option>
+                    <option value="新蒲崗"></option>
+                    <option value="啟德"></option>
+                    <option value="九龍城"></option>
+                    <option value="將軍澳"></option>
+                    <option value="中環"></option>
+                    <option value="金鐘"></option>
+                    <option value="灣仔"></option>
+                    <option value="銅鑼灣"></option>
+                    <option value="鰂魚涌"></option>
+                    <option value="太古"></option>
+                    <option value="北角"></option>
+                    <option value="上環"></option>
+                    <option value="西環"></option>
+                    <option value="荃灣"></option>
+                    <option value="葵芳"></option>
+                    <option value="沙田"></option>
+                    <option value="大埔"></option>
+                    <option value="元朗"></option>
+                    <option value="屯門"></option>
+                    <option value="東涌"></option>
+                  </datalist>
+                </div>
+
+                <div class="field">
+                  <label>餐廳評分（1 至 5 星）</label>
+                  <div id="bill-rating-stars" class="star-rating-row" role="radiogroup" aria-label="餐廳星級評分">
+                    <button class="star-btn" type="button" data-star="1" aria-label="1 星">★</button>
+                    <button class="star-btn" type="button" data-star="2" aria-label="2 星">★</button>
+                    <button class="star-btn" type="button" data-star="3" aria-label="3 星">★</button>
+                    <button class="star-btn" type="button" data-star="4" aria-label="4 星">★</button>
+                    <button class="star-btn" type="button" data-star="5" aria-label="5 星">★</button>
+                    <span id="bill-rating-caption" class="star-rating-caption">未評分</span>
+                  </div>
                 </div>
               </div>
 
@@ -373,6 +424,43 @@
           <div class="report-export-bar">
             <button id="btn-copy-report-text" class="btn btn-sm btn-whatsapp" type="button">一鍵複製文字報告</button>
             <button id="btn-export-report-csv" class="btn btn-sm btn-outline" type="button">匯出 CSV (Excel)</button>
+          </div>
+        </div>
+
+        <!-- 0. Random Lunch Picker ("今日唔知食乜好？") -->
+        <div id="random-picker-card" class="picker-card">
+          <div class="section-heading" style="margin-bottom:4px;">
+            <h3 class="section-title">🎲 今日唔知食乜好？隨機幫你揀餐廳</h3>
+            <span id="picker-candidate-count" class="field-hint" style="font-weight:700;">符合條件：0 間</span>
+          </div>
+          <p class="field-hint" style="margin:0;">從你食過嘅餐廳資料庫入面，按「地區」同「最低評分」隨機抽一間好食飯堂！</p>
+
+          <div class="picker-filters">
+            <div class="field">
+              <label for="picker-district">揀地區</label>
+              <select id="picker-district" class="select">
+                <option value="all">全部地區</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="picker-min-rating">最低評分</label>
+              <select id="picker-min-rating" class="select">
+                <option value="0">不限評分（包括未評分）</option>
+                <option value="3">★★★ 3 星或以上</option>
+                <option value="4" selected>★★★★ 4 星或以上</option>
+                <option value="5">★★★★★ 只抽 5 星愛店</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="picker-actions-row">
+            <button id="btn-spin-restaurant" class="btn btn-primary" type="button" style="flex:1; min-width:200px;">
+              🎲 幫我 Random 抽一間！
+            </button>
+          </div>
+
+          <div id="picker-result-box" class="picker-result-box" aria-live="polite">
+            <div id="picker-result-content"></div>
           </div>
         </div>
 

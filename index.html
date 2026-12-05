@@ -104,6 +104,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
           <span>賬單紀錄</span>
         </button>
+        <button id="side-nav-report" class="sidebar-btn" data-view="report" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
+          <span>食飯報告</span>
+        </button>
         <button id="side-nav-settings" class="sidebar-btn" data-view="settings" type="button">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           <span>設定與同步</span>
@@ -359,6 +363,129 @@
         <div id="history-list-container" class="history-list"></div>
       </section>
 
+      <!-- ==================== VIEW 3.5: 食飯統計報告 (Dining History Report) ==================== -->
+      <section id="view-report" class="view-panel" aria-labelledby="report-heading">
+        <div class="page-header" style="flex-wrap:wrap;">
+          <div>
+            <h2 id="report-heading" class="page-title">自選時段食飯統計報告</h2>
+            <p class="page-subtitle">分析指定時期個人花費、常去餐廳排行（連 OpenRice 連結）、食飯足跡及營養估算</p>
+          </div>
+          <div class="report-export-bar">
+            <button id="btn-copy-report-text" class="btn btn-sm btn-whatsapp" type="button">一鍵複製文字報告</button>
+            <button id="btn-export-report-csv" class="btn btn-sm btn-outline" type="button">匯出 CSV (Excel)</button>
+          </div>
+        </div>
+
+        <!-- 1. Flexible Date Range Picker & Filters -->
+        <div class="card report-controls-card">
+          <div class="report-presets-row" role="group" aria-label="快捷時段篩選">
+            <button class="preset-pill" data-report-preset="this-week" type="button">本週</button>
+            <button class="preset-pill" data-report-preset="last-week" type="button">上週</button>
+            <button class="preset-pill" data-report-preset="this-month" type="button">本月</button>
+            <button class="preset-pill active" data-report-preset="last-30" type="button">過去 30 日</button>
+            <button class="preset-pill" data-report-preset="all-time" type="button">全部時期</button>
+          </div>
+
+          <div class="report-date-inputs">
+            <div class="field">
+              <label for="report-start-date">開始日期</label>
+              <input id="report-start-date" class="input" type="date" />
+            </div>
+            <span style="padding-top:20px; font-weight:700; color:var(--ink-muted);">至</span>
+            <div class="field">
+              <label for="report-end-date">結束日期</label>
+              <input id="report-end-date" class="input" type="date" />
+            </div>
+          </div>
+
+          <div class="report-toggles-row">
+            <div class="segmented" role="group" aria-label="賬單篩選範圍">
+              <button id="report-scope-mine" class="seg-btn active" data-report-scope="mine" type="button">只睇我有份食</button>
+              <button id="report-scope-all" class="seg-btn" data-report-scope="all" type="button">全部已墊支賬單</button>
+            </div>
+
+            <div class="segmented" role="group" aria-label="每日建議營養性別標準">
+              <button id="report-gender-male" class="seg-btn active" data-report-gender="male" type="button">男性標準 (2200 kcal / 65g)</button>
+              <button id="report-gender-female" class="seg-btn" data-report-gender="female" type="button">女性標準 (1800 kcal / 50g)</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. Summary KPI Cards -->
+        <div class="report-kpi-grid">
+          <div class="kpi-card highlight">
+            <div class="kpi-label">我個人實際花費（扣減同事夾錢後）</div>
+            <div id="report-kpi-my-spend" class="kpi-main-val num">$0.0</div>
+            <div class="kpi-split-compare">
+              <div class="kpi-sub-item">
+                全單總墊支金額
+                <strong id="report-kpi-total-upfront" class="num">$0.0</strong>
+              </div>
+              <div class="kpi-sub-item">
+                平均每餐個人花費
+                <strong id="report-kpi-avg-spend" class="num">$0.0</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="kpi-label">時段總食飯餐數</div>
+            <div id="report-kpi-meal-count" class="kpi-main-val num">0 餐</div>
+            <div id="report-kpi-rest-count" class="field-hint">橫跨 0 間不同餐廳</div>
+            <div id="report-kpi-colleagues-note" class="field-hint">代墊同事總額：$0.0</div>
+          </div>
+
+          <div class="kpi-card">
+            <div class="section-heading" style="margin-bottom:2px;">
+              <span class="kpi-label">個人營養攝取總結（按個人份量估算）</span>
+            </div>
+            <div class="nutrition-bars">
+              <div>
+                <div class="nutri-metric-head">
+                  <span>總卡路里 <strong id="report-kpi-total-kcal" class="num">0 kcal</strong></span>
+                  <span id="report-kpi-avg-kcal" class="field-hint num">平均 0 kcal/餐（0%）</span>
+                </div>
+                <div class="nutri-bar-track">
+                  <div id="report-bar-kcal" class="nutri-bar-fill" style="width:0%;"></div>
+                </div>
+              </div>
+              <div>
+                <div class="nutri-metric-head">
+                  <span>總蛋白質 <strong id="report-kpi-total-protein" class="num">0 g</strong></span>
+                  <span id="report-kpi-avg-protein" class="field-hint num">平均 0 g/餐（0%）</span>
+                </div>
+                <div class="nutri-bar-track">
+                  <div id="report-bar-protein" class="nutri-bar-fill protein" style="width:0%;"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. Top Restaurants & Dining Timeline -->
+        <div class="report-sections-grid">
+          <div class="card">
+            <div class="section-heading" style="flex-wrap:wrap;">
+              <h3 class="section-title">常去餐廳排行</h3>
+              <div class="segmented" role="group" aria-label="餐廳排序方式">
+                <button class="seg-btn active" data-rest-sort="visits" type="button" style="min-height:30px; padding:0 10px; font-size:12px;">次數</button>
+                <button class="seg-btn" data-rest-sort="mySpend" type="button" style="min-height:30px; padding:0 10px; font-size:12px;">個人花費</button>
+                <button class="seg-btn" data-rest-sort="totalSpend" type="button" style="min-height:30px; padding:0 10px; font-size:12px;">全單額</button>
+              </div>
+            </div>
+            <div id="report-top-restaurants" class="top-rest-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="section-heading" style="flex-wrap:wrap;">
+              <h3 class="section-title">食飯足跡時間軸（點擊展開明細）</h3>
+              <button id="btn-toggle-timeline-order" class="btn btn-sm btn-secondary" type="button">最新優先 ↓</button>
+            </div>
+            <div id="report-timeline-list" class="timeline-list"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- ==================== VIEW 4: 設定與同步 (Settings) ==================== -->
       <section id="view-settings" class="view-panel" aria-labelledby="settings-heading">
         <div class="page-header">
@@ -456,6 +583,13 @@
                 <input id="setting-my-name" class="input" type="text" placeholder="我" />
               </div>
               <div class="field">
+                <label for="setting-gender">營養報告每日建議攝取性別標準</label>
+                <select id="setting-gender" class="select">
+                  <option value="male">男性（每日建議 2,200 kcal / 蛋白質 65 g）</option>
+                  <option value="female">女性（每日建議 1,800 kcal / 蛋白質 50 g）</option>
+                </select>
+              </div>
+              <div class="field">
                 <label for="setting-payment-note">追數訊息結尾（可加上你嘅 PayMe 連結 / FPS 電話）</label>
                 <textarea id="setting-payment-note" class="textarea" placeholder="方便嘅話可以 PayMe / FPS 過數畀我，唔該晒！🙏"></textarea>
               </div>
@@ -485,20 +619,24 @@
     <nav class="bottom-nav" aria-label="手機底部導覽列">
       <button id="mob-nav-dashboard" class="nav-item active" data-view="dashboard" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
-        <span>追數總覽</span>
+        <span>追數</span>
         <span id="mob-unpaid-badge" class="nav-badge hidden">0</span>
       </button>
       <button id="mob-nav-new-bill" class="nav-item" data-view="new-bill" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
-        <span>影單分賬</span>
+        <span>影單</span>
       </button>
       <button id="mob-nav-history" class="nav-item" data-view="history" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
-        <span>賬單紀錄</span>
+        <span>紀錄</span>
+      </button>
+      <button id="mob-nav-report" class="nav-item" data-view="report" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/></svg>
+        <span>報告</span>
       </button>
       <button id="mob-nav-settings" class="nav-item" data-view="settings" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        <span>設定同步</span>
+        <span>設定</span>
       </button>
     </nav>
   </div>

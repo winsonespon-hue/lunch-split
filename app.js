@@ -26,9 +26,19 @@
     historyQuery: '',
     expandedDebtPeople: new Set(),
     expandedHistoryBills: new Set(),
+    expandedReportBills: new Set(),
     syncStatus: 'local', // 'local' | 'syncing' | 'ok' | 'err'
     syncMessage: '本機模式',
     isUnlocked: false,
+
+    report: {
+      preset: 'last-30', // 'this-week' | 'last-week' | 'this-month' | 'last-30' | 'all-time' | 'custom'
+      startDate: '',
+      endDate: '',
+      scope: 'mine', // 'mine' | 'all'
+      restSort: 'visits', // 'visits' | 'mySpend' | 'totalSpend'
+      timelineOrder: 'desc' // 'desc' | 'asc'
+    },
 
     settings: initialSettings,
     colleagues: loadColleagues(),
@@ -67,6 +77,11 @@
     'google/gemma-4-31b-it:free'
   ];
 
+  const DAILY_NUTRITION_RDA = {
+    male: { label: '男性', kcal: 2200, protein: 65 },
+    female: { label: '女性', kcal: 1800, protein: 50 }
+  };
+
   function loadSettings() {
     let saved = {};
     try {
@@ -95,6 +110,7 @@
       aiModel,
       aiCustomEndpoint: saved.aiCustomEndpoint ?? DEFAULT_CFG.AI_CUSTOM_ENDPOINT ?? '',
       myName: saved.myName || DEFAULT_CFG.MY_NAME || '我',
+      gender: saved.gender === 'female' ? 'female' : 'male',
       paymentNote: saved.paymentNote ?? DEFAULT_CFG.PAYMENT_NOTE ?? '方便嘅話可以 PayMe / FPS 過數畀我，唔該晒！🙏'
     };
   }
@@ -1239,6 +1255,7 @@
     renderDashboard();
     renderBillWorkspace();
     renderHistory();
+    renderReport();
     renderSettings();
   }
 
@@ -1678,7 +1695,10 @@
           <article class="bill-card">
             <div class="bill-card-head" data-action="toggle-history-bill" data-bill-id="${escapeHtml(bill.id)}">
               <div>
-                <div class="bill-restaurant">${escapeHtml(bill.restaurantName)}</div>
+                <div class="bill-restaurant" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span>${escapeHtml(bill.restaurantName)}</span>
+                  <a class="openrice-link" href="${escapeHtml(buildOpenRiceUrl(bill.restaurantName))}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">OpenRice ↗</a>
+                </div>
                 <div class="bill-date-row">
                   <span>${escapeHtml(bill.date)}</span>
                   <span class="bill-progress-pill ${allPaid ? 'done' : ''}">
@@ -1709,6 +1729,521 @@
         `;
       })
       .join('');
+  }
+
+  // ==================== Dining History Report Engine ====================
+
+  function buildOpenRiceUrl(restaurantName) {
+    const clean = String(restaurantName || '')
+      .replace(/[（(][^）)]*(店|分店|廣場|中心|商場)[）)]/g, '')
+      .trim() || String(restaurantName || '').trim();
+    return `https://www.openrice.com/zh/hongkong/restaurants?what=${encodeURIComponent(clean)}`;
+  }
+
+  function formatLocalDate(dateObj) {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const d = String(dateObj.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+
+  function computeDateRangePreset(preset) {
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const todayStr = formatLocalDate(today);
+
+    if (preset === 'this-week') {
+      const dayOfWeek = today.getDay(); // 0=Sun, 1=Mon...
+      const diffToMon = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+      const mon = new Date(today);
+      mon.setDate(today.getDate() - diffToMon);
+      return { startDate: formatLocalDate(mon), endDate: todayStr };
+    }
+
+    if (preset === 'last-week') {
+      const dayOfWeek = today.getDay();
+      const diffToMon = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
+      const thisMon = new Date(today);
+      thisMon.setDate(today.getDate() - diffToMon);
+      const lastMon = new Date(thisMon);
+      lastMon.setDate(thisMon.getDate() - 7);
+      const lastSun = new Date(thisMon);
+      lastSun.setDate(thisMon.getDate() - 1);
+      return { startDate: formatLocalDate(lastMon), endDate: formatLocalDate(lastSun) };
+    }
+
+    if (preset === 'this-month') {
+      const first = new Date(today.getFullYear(), today.getMonth(), 1);
+      return { startDate: formatLocalDate(first), endDate: todayStr };
+    }
+
+    if (preset === 'all-time') {
+      const validDates = state.bills.map((b) => b.date).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+      const start = validDates.length > 0 ? validDates[0] : formatLocalDate(new Date(today.getFullYear(), 0, 1));
+      const end = validDates.length > 0 && validDates[validDates.length - 1] > todayStr ? validDates[validDates.length - 1] : todayStr;
+      return { startDate: start, endDate: end };
+    }
+
+    // Default: last-30
+    const start30 = new Date(today);
+    start30.setDate(today.getDate() - 29);
+    return { startDate: formatLocalDate(start30), endDate: todayStr };
+  }
+
+  /**
+   * 內置香港及亞洲常見菜式營養估算表（不改動 Google Sheets 欄位即可為所有歷史賬單統計個人攝取量）
+   */
+  const HK_NUTRITION_RULES = [
+    { re: /茶位|茶芥|打包|盒費|外賣盒|加一|服務費|service|tip|紙巾|醬料/i, kcal: 0, protein: 0 },
+    { re: /凍飲|轉凍|少甜|走甜|加底/i, kcal: 60, protein: 1 },
+    { re: /齋啡|美式|americano|espresso|清茶|烏龍|綠茶|水|water|soda/i, kcal: 10, protein: 0 },
+    { re: /奶茶|鴛鴦|阿華田|好立克|朱古力|latte|拿鐵|mocha|milk\s*tea|cocoa/i, kcal: 190, protein: 5 },
+    { re: /檸茶|檸水|檸蜜|柑桔|lemon|汽水|可樂|雪碧|cola|sprite|juice|果汁|飲品|drink/i, kcal: 110, protein: 0 },
+    { re: /燒鵝|燒鴨|roast\s*(goose|duck)/i, kcal: 780, protein: 34 },
+    { re: /燒肉|腩仔|roast\s*pork|五花/i, kcal: 760, protein: 30 },
+    { re: /叉燒|char\s*siu|bbq\s*pork/i, kcal: 720, protein: 32 },
+    { re: /切雞|油雞|海南雞|白切雞|豉油雞|手撕雞|口水雞|hainanese|chicken\s*rice/i, kcal: 660, protein: 38 },
+    { re: /乾炒牛河|炒河|炒麵|炒烏冬|stir[\s-]*fried.*noodle|pad\s*thai|kuay\s*teow|rad\s*hna|貴刁|炒金邊粉/i, kcal: 760, protein: 26 },
+    { re: /焗豬扒|焗飯|baked\s*(pork|rice|chicken)/i, kcal: 900, protein: 36 },
+    { re: /冬蔭|tom\s*yum|酸辣.*海鮮|seafood\s*noodle|海鮮.*麵|海鮮.*粉/i, kcal: 540, protein: 32 },
+    { re: /過橋米線|米線|瀨粉|河粉|湯麵|車仔麵|雲吞麵|牛腩麵|pho|ramen|拉麵|烏冬|udon/i, kcal: 560, protein: 26 },
+    { re: /撈丁|公仔麵|即食麵|instant\s*noodle|出前一丁|拌麵|撈麵/i, kcal: 640, protein: 22 },
+    { re: /炒飯|揚州|蛋白炒飯|fried\s*rice/i, kcal: 740, protein: 24 },
+    { re: /咖喱|咖哩|curry/i, kcal: 780, protein: 28 },
+    { re: /牛扒|豬扒|雞扒|魚柳|steak|cutlet|pork\s*chop|chicken\s*chop|salmon|三文魚|鰻魚/i, kcal: 640, protein: 42 },
+    { re: /漢堡|burger|三文治|sandwich|潛艇堡|wrap/i, kcal: 620, protein: 26 },
+    { re: /意粉|pasta|spaghetti|carbonara|bolognese|lasagna|薄餅|pizza/i, kcal: 660, protein: 24 },
+    { re: /壽司|sushi|刺身|sashimi|poke|魚生飯|丼|donburi|定食|bento/i, kcal: 580, protein: 32 },
+    { re: /素|vegetarian|vegan|齋|雜菜|豆腐|tofu/i, kcal: 460, protein: 16 },
+    { re: /油菜|時菜|菜心|芥蘭|生菜|通菜|西蘭花|沙律|salad|vegetable/i, kcal: 160, protein: 5 },
+    { re: /雞翼|雞翅|chicken\s*wing|雞塊|炸雞|karaage|唐揚/i, kcal: 420, protein: 28 },
+    { re: /西多士|多士|菠蘿油|蛋撻|蛋糕|甜品|cake|toast|waffle|dessert|布甸|糖水/i, kcal: 400, protein: 8 },
+    { re: /粥|congee|腸粉|點心|燒賣|蝦餃|叉燒包|dim\s*sum|小籠包|餃子|dumpling/i, kcal: 380, protein: 16 },
+    { re: /小食|薯條|春卷|魚蛋|燒賣|fries|snack|春捲|蝦餅|魚餅|串燒|satay/i, kcal: 350, protein: 12 },
+    { re: /湯|soup|例湯|羅宋湯|忌廉湯/i, kcal: 150, protein: 7 },
+    { re: /飯|rice/i, kcal: 680, protein: 26 },
+    { re: /麵|粉|noodle/i, kcal: 560, protein: 22 }
+  ];
+
+  function estimateDishNutrition(itemName) {
+    const name = String(itemName || '').trim();
+    if (!name) return { kcal: 0, protein: 0 };
+    for (let i = 0; i < HK_NUTRITION_RULES.length; i++) {
+      if (HK_NUTRITION_RULES[i].re.test(name)) {
+        return { kcal: HK_NUTRITION_RULES[i].kcal, protein: HK_NUTRITION_RULES[i].protein };
+      }
+    }
+    return { kcal: 540, protein: 22 };
+  }
+
+  function computeDiningReportData() {
+    if (!state.report.startDate || !state.report.endDate) {
+      const rng = computeDateRangePreset(state.report.preset || 'last-30');
+      state.report.startDate = rng.startDate;
+      state.report.endDate = rng.endDate;
+    }
+
+    const startDate = state.report.startDate;
+    const endDate = state.report.endDate;
+    const scope = state.report.scope || 'mine';
+    const myName = state.settings.myName || '我';
+    const genderKey = state.settings.gender === 'female' ? 'female' : 'male';
+    const rda = DAILY_NUTRITION_RDA[genderKey];
+
+    const entries = [];
+
+    state.bills.forEach((bill) => {
+      const bDate = String(bill.date || '').slice(0, 10);
+      if (startDate && bDate < startDate) return;
+      if (endDate && bDate > endDate) return;
+
+      const splits = Array.isArray(bill.splits) ? bill.splits : [];
+      const items = Array.isArray(bill.items) ? bill.items : [];
+
+      const mySplit = splits.find((s) => s.isSelf) || splits.find((s) => s.colleagueName === myName) || null;
+      const selfNames = new Set([myName]);
+      if (mySplit && mySplit.colleagueName) selfNames.add(mySplit.colleagueName);
+      if (bill.payerName) selfNames.add(bill.payerName);
+
+      // 整理我本人有份食嘅食物及估算營養
+      const myItems = [];
+      let myKcal = 0;
+      let myProtein = 0;
+
+      items.forEach((it) => {
+        const diners = Array.isArray(it.diners) ? it.diners : [];
+        const hasMe = diners.some((n) => selfNames.has(n));
+        if (!hasMe) return;
+
+        const shareCount = Math.max(1, diners.length);
+        const qty = Math.max(1, Number(it.qty) || 1);
+        const lineTotal = round2(Number(it.lineTotal) || qty * (Number(it.unitPrice) || 0));
+        const myPortionQty = qty / shareCount;
+        const est = estimateDishNutrition(it.name);
+        const itemKcal = Math.round(est.kcal * myPortionQty);
+        const itemProtein = round2(est.protein * myPortionQty);
+
+        myKcal += itemKcal;
+        myProtein = round2(myProtein + itemProtein);
+        myItems.push({
+          name: it.name || '食物',
+          qty,
+          shareCount,
+          myCost: round2(lineTotal / shareCount),
+          kcal: itemKcal,
+          protein: itemProtein
+        });
+      });
+
+      const mySpend = mySplit ? round2(Number(mySplit.finalAmount) || 0) : 0;
+      const participated = Boolean(mySplit && mySpend > 0) || myItems.length > 0;
+      if (scope === 'mine' && !participated) return;
+
+      const companions = uniqueNames(
+        splits
+          .filter((s) => !s.isSelf && !selfNames.has(s.colleagueName))
+          .map((s) => s.colleagueName)
+      );
+
+      entries.push({
+        bill,
+        date: bDate,
+        restaurantName: (bill.restaurantName || '未命名餐廳').trim(),
+        openRiceUrl: buildOpenRiceUrl(bill.restaurantName || '餐廳'),
+        totalAmount: round2(Number(bill.totalAmount) || 0),
+        mySpend,
+        participated,
+        companions,
+        myItems,
+        myKcal: Math.round(myKcal),
+        myProtein: round2(myProtein)
+      });
+    });
+
+    // 排序時間軸
+    entries.sort((a, b) => {
+      const cmp = (a.date || '').localeCompare(b.date || '') || (a.bill.createdAt || '').localeCompare(b.bill.createdAt || '');
+      return state.report.timelineOrder === 'asc' ? cmp : -cmp;
+    });
+
+    // 匯總 KPI
+    const mealCount = entries.length;
+    const totalUpfront = round2(entries.reduce((acc, e) => acc + e.totalAmount, 0));
+    const myTotalSpend = round2(entries.reduce((acc, e) => acc + e.mySpend, 0));
+    const colleaguesUpfront = round2(Math.max(0, totalUpfront - myTotalSpend));
+    const participatedCount = entries.filter((e) => e.participated).length;
+    const avgMySpend = participatedCount > 0 ? round2(myTotalSpend / participatedCount) : 0;
+
+    const totalKcal = Math.round(entries.reduce((acc, e) => acc + e.myKcal, 0));
+    const totalProtein = round2(entries.reduce((acc, e) => acc + e.myProtein, 0));
+    const avgKcal = participatedCount > 0 ? Math.round(totalKcal / participatedCount) : 0;
+    const avgProtein = participatedCount > 0 ? round2(totalProtein / participatedCount) : 0;
+    const avgKcalPct = rda.kcal > 0 ? Math.round((avgKcal / rda.kcal) * 100) : 0;
+    const avgProteinPct = rda.protein > 0 ? Math.round((avgProtein / rda.protein) * 100) : 0;
+
+    // 常去餐廳排行統計
+    const restMap = {};
+    entries.forEach((e) => {
+      const key = e.restaurantName;
+      if (!restMap[key]) {
+        restMap[key] = {
+          restaurantName: key,
+          openRiceUrl: e.openRiceUrl,
+          visits: 0,
+          mySpend: 0,
+          totalSpend: 0,
+          lastDate: e.date
+        };
+      }
+      restMap[key].visits++;
+      restMap[key].mySpend = round2(restMap[key].mySpend + e.mySpend);
+      restMap[key].totalSpend = round2(restMap[key].totalSpend + e.totalAmount);
+      if (e.date > restMap[key].lastDate) restMap[key].lastDate = e.date;
+    });
+
+    const sortKey = state.report.restSort || 'visits';
+    const topRestaurants = Object.values(restMap).sort((a, b) => {
+      if (b[sortKey] !== a[sortKey]) return b[sortKey] - a[sortKey];
+      if (b.visits !== a.visits) return b.visits - a.visits;
+      return b.mySpend - a.mySpend;
+    });
+
+    return {
+      startDate,
+      endDate,
+      scope,
+      rda,
+      genderKey,
+      mealCount,
+      participatedCount,
+      uniqueRestaurantCount: topRestaurants.length,
+      totalUpfront,
+      myTotalSpend,
+      colleaguesUpfront,
+      avgMySpend,
+      totalKcal,
+      totalProtein,
+      avgKcal,
+      avgProtein,
+      avgKcalPct,
+      avgProteinPct,
+      topRestaurants,
+      entries
+    };
+  }
+
+  function renderReport() {
+    const r = computeDiningReportData();
+
+    // 同步控制項狀態
+    document.getElementById('report-start-date').value = r.startDate;
+    document.getElementById('report-end-date').value = r.endDate;
+
+    document.querySelectorAll('[data-report-preset]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.reportPreset === state.report.preset);
+    });
+    document.querySelectorAll('[data-report-scope]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.reportScope === state.report.scope);
+    });
+    document.querySelectorAll('[data-report-gender]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.reportGender === r.genderKey);
+    });
+    document.querySelectorAll('[data-rest-sort]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.restSort === state.report.restSort);
+    });
+    const orderBtn = document.getElementById('btn-toggle-timeline-order');
+    if (orderBtn) {
+      orderBtn.textContent = state.report.timelineOrder === 'asc' ? '由舊至新 ↑' : '最新優先 ↓';
+    }
+
+    // 更新 KPI 卡片
+    document.getElementById('report-kpi-my-spend').textContent = formatMoney(r.myTotalSpend);
+    document.getElementById('report-kpi-total-upfront').textContent = formatMoney(r.totalUpfront);
+    document.getElementById('report-kpi-avg-spend').textContent = formatMoney(r.avgMySpend);
+    document.getElementById('report-kpi-meal-count').textContent = `${r.mealCount} 餐`;
+    document.getElementById('report-kpi-rest-count').textContent = `橫跨 ${r.uniqueRestaurantCount} 間不同餐廳`;
+    document.getElementById('report-kpi-colleagues-note').textContent = `幫同事墊支總額：${formatMoney(r.colleaguesUpfront)}`;
+
+    document.getElementById('report-kpi-total-kcal').textContent = `${r.totalKcal.toLocaleString()} kcal`;
+    document.getElementById('report-kpi-avg-kcal').textContent = `平均 ${r.avgKcal} kcal/餐（佔${r.rda.label}每日建議 ${r.avgKcalPct}%）`;
+    document.getElementById('report-bar-kcal').style.width = `${Math.min(100, r.avgKcalPct)}%`;
+
+    document.getElementById('report-kpi-total-protein').textContent = `${r.totalProtein} g`;
+    document.getElementById('report-kpi-avg-protein').textContent = `平均 ${r.avgProtein} g/餐（佔${r.rda.label}每日建議 ${r.avgProteinPct}%）`;
+    document.getElementById('report-bar-protein').style.width = `${Math.min(100, r.avgProteinPct)}%`;
+
+    // 渲染常去餐廳排行
+    const restContainer = document.getElementById('report-top-restaurants');
+    if (r.topRestaurants.length === 0) {
+      restContainer.innerHTML = `<div class="field-hint" style="padding:18px 0; text-align:center;">此篩選時段內未有食飯紀錄，可試下切換「全部時期」或調整日期。</div>`;
+    } else {
+      const sortKey = state.report.restSort || 'visits';
+      const maxMetric = Math.max(1, ...r.topRestaurants.map((x) => x[sortKey]));
+
+      restContainer.innerHTML = r.topRestaurants
+        .map((rest, idx) => {
+          const pct = Math.max(8, Math.round((rest[sortKey] / maxMetric) * 100));
+          const rankClass = idx === 0 ? 'top-1' : idx === 1 ? 'top-2' : '';
+          return `
+            <div class="top-rest-item">
+              <div class="top-rest-head">
+                <div style="display:flex; align-items:center; gap:8px; min-width:0; flex-wrap:wrap;">
+                  <span class="rank-badge ${rankClass}">#${idx + 1}</span>
+                  <strong style="font-size:14.5px;">${escapeHtml(rest.restaurantName)}</strong>
+                  <a class="openrice-link" href="${escapeHtml(rest.openRiceUrl)}" target="_blank" rel="noopener noreferrer">OpenRice ↗</a>
+                </div>
+                <strong class="num" style="font-size:14px; color:var(--brand-primary); flex-shrink:0;">${rest.visits} 次</strong>
+              </div>
+              <div class="top-rest-bar-track">
+                <div class="top-rest-bar-fill" style="width:${pct}%;"></div>
+              </div>
+              <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--ink-muted);" class="num">
+                <span>我花費：<strong>${formatMoney(rest.mySpend)}</strong></span>
+                <span>全單總額：${formatMoney(rest.totalSpend)}</span>
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    // 渲染食飯足跡時間軸
+    const timelineEl = document.getElementById('report-timeline-list');
+    if (r.entries.length === 0) {
+      timelineEl.innerHTML = `
+        <div class="empty-state">
+          <div class="empty-icon">📊</div>
+          <h3 class="empty-title">呢段時期暫時冇食飯紀錄</h3>
+          <p class="empty-desc">試下撳上方「全部時期」或放寬日期範圍，亦可以切換「全部已墊支賬單」。</p>
+        </div>
+      `;
+      return;
+    }
+
+    timelineEl.innerHTML = r.entries
+      .map((entry) => {
+        const bill = entry.bill;
+        const isOpen = state.expandedReportBills.has(bill.id);
+        const myDishesText =
+          entry.myItems.length > 0
+            ? entry.myItems
+                .map((it) => `${it.name}${it.shareCount > 1 ? ` (${it.shareCount}人Share)` : ''} ${formatMoney(it.myCost)}`)
+                .join('、')
+            : '（此單沒有標記個人食物明細）';
+
+        const allItemsRows = (bill.items || [])
+          .map((it) => {
+            const dinersStr = Array.isArray(it.diners) && it.diners.length > 0 ? it.diners.join('、') : '未分配';
+            return `
+              <div class="timeline-item-row">
+                <div>
+                  <strong>${escapeHtml(it.name || '食物')}</strong>${it.qty > 1 ? ` ×${it.qty}` : ''}
+                  <div class="field-hint">食客：${escapeHtml(dinersStr)}</div>
+                </div>
+                <strong class="num">${formatMoney(it.lineTotal ?? (it.qty || 1) * (it.unitPrice || 0))}</strong>
+              </div>
+            `;
+          })
+          .join('');
+
+        return `
+          <article class="timeline-card">
+            <div class="timeline-head" data-action="toggle-report-bill" data-bill-id="${escapeHtml(bill.id)}">
+              <div class="timeline-top">
+                <div>
+                  <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                    <strong style="font-size:15px;">${escapeHtml(entry.restaurantName)}</strong>
+                    <a class="openrice-link" href="${escapeHtml(entry.openRiceUrl)}" target="_blank" rel="noopener noreferrer" data-stop-expand="1">OpenRice ↗</a>
+                  </div>
+                  <div class="field-hint" style="margin-top:2px;">
+                    📅 ${escapeHtml(entry.date)} · ${entry.companions.length > 0 ? `同枱：${escapeHtml(entry.companions.join('、'))}` : '個人用餐'}
+                  </div>
+                </div>
+                <div style="text-align:right; flex-shrink:0;">
+                  <strong class="num" style="font-size:16px; color:var(--brand-primary);">${formatMoney(entry.mySpend)}</strong>
+                  <div class="field-hint num">全單 ${formatMoney(entry.totalAmount)}</div>
+                </div>
+              </div>
+
+              <div class="timeline-my-dishes">
+                <strong>我食咗：</strong>${escapeHtml(myDishesText)}
+              </div>
+
+              <div class="timeline-meta-chips">
+                <span class="meta-pill kcal num">🔥 約 ${entry.myKcal} kcal</span>
+                <span class="meta-pill protein num">💪 蛋白質 ${entry.myProtein} g</span>
+                <span class="meta-pill" style="margin-left:auto;">${isOpen ? '收起明細 ▴' : '展開全單明細 ▾'}</span>
+              </div>
+            </div>
+
+            <div class="timeline-body ${isOpen ? 'open' : ''}">
+              ${bill.notes ? `<div class="field-hint">備註：${escapeHtml(bill.notes)}</div>` : ''}
+              <div>${allItemsRows || '<div class="field-hint">無項目明細</div>'}</div>
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding-top:8px; border-top:1px dashed var(--border-subtle); font-size:12.5px; color:var(--ink-secondary);">
+                <span class="num">小計 ${formatMoney(bill.subtotal)} · 加一(${bill.serviceChargeRate || 0}%) +${formatMoney(bill.serviceChargeAmount)} · 折扣 -${formatMoney(bill.discountAmount)}</span>
+                ${
+                  bill.receiptUrl
+                    ? `<a class="receipt-link" href="${escapeHtml(bill.receiptUrl)}" target="_blank" rel="noopener noreferrer">🧾 查看 Google Drive 原單 ↗</a>`
+                    : ''
+                }
+              </div>
+            </div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  function buildDiningReportText(r) {
+    const scopeLabel = r.scope === 'mine' ? '只計我有份食' : '全部已墊支賬單';
+    const lines = [
+      `📊 飯腳數簿・食飯統計報告`,
+      `📅 時段：${r.startDate} 至 ${r.endDate}（${scopeLabel}）`,
+      ``,
+      `【時段總覽】`,
+      `• 總餐數：${r.mealCount} 餐（橫跨 ${r.uniqueRestaurantCount} 間餐廳）`,
+      `• 我個人實際花費：${formatMoney(r.myTotalSpend)}（平均 ${formatMoney(r.avgMySpend)} / 餐）`,
+      `• 全單墊支總額：${formatMoney(r.totalUpfront)}（代墊同事 ${formatMoney(r.colleaguesUpfront)}）`,
+      `• 個人估算卡路里：共 ${r.totalKcal.toLocaleString()} kcal（平均 ${r.avgKcal} kcal/餐，佔${r.rda.label}每日建議 ${r.avgKcalPct}%）`,
+      `• 個人估算蛋白質：共 ${r.totalProtein} g（平均 ${r.avgProtein} g/餐，佔${r.rda.label}每日建議 ${r.avgProteinPct}%）`,
+      ``
+    ];
+
+    if (r.topRestaurants.length > 0) {
+      lines.push(`【常去餐廳排行】`);
+      r.topRestaurants.forEach((rest, idx) => {
+        lines.push(`${idx + 1}. ${rest.restaurantName} — ${rest.visits} 次｜我花費 ${formatMoney(rest.mySpend)}（全單 ${formatMoney(rest.totalSpend)}）`);
+      });
+      lines.push(``);
+    }
+
+    if (r.entries.length > 0) {
+      lines.push(`【食飯足跡明細】`);
+      r.entries.forEach((e) => {
+        const comp = e.companions.length > 0 ? `同枱：${e.companions.join('、')}` : '自己食';
+        const dishes = e.myItems.length > 0
+          ? e.myItems.map((it) => `${it.name}${it.shareCount > 1 ? `(${it.shareCount}人Share)` : ''}`).join('、')
+          : '無個人項目';
+        lines.push(`• ${e.date}｜${e.restaurantName}（${comp}）`);
+        lines.push(`  餸菜：${dishes}`);
+        lines.push(`  個人花費：${formatMoney(e.mySpend)}（全單 ${formatMoney(e.totalAmount)}）｜約 ${e.myKcal} kcal / 蛋白質 ${e.myProtein}g`);
+      });
+    }
+
+    return lines.join('\n');
+  }
+
+  function exportDiningReportCsv(r) {
+    if (r.entries.length === 0) {
+      showToast('此篩選時段內冇紀錄可匯出');
+      return;
+    }
+
+    const csvEscape = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const headers = [
+      '日期',
+      '餐廳名稱',
+      '同枱同事',
+      '我點的食物',
+      '全單金額(HKD)',
+      '個人實際花費(HKD)',
+      '個人估算卡路里(kcal)',
+      '個人估算蛋白質(g)',
+      '備註',
+      'OpenRice連結',
+      'GoogleDrive單據連結'
+    ];
+
+    const rows = r.entries.map((e) => {
+      const dishes = e.myItems
+        .map((it) => `${it.name}${it.shareCount > 1 ? ` (${it.shareCount}人Share)` : ''} $${it.myCost}`)
+        .join(' ; ');
+      return [
+        e.date,
+        e.restaurantName,
+        e.companions.join('、'),
+        dishes,
+        e.totalAmount,
+        e.mySpend,
+        e.myKcal,
+        e.myProtein,
+        e.bill.notes || '',
+        e.openRiceUrl,
+        e.bill.receiptUrl || ''
+      ].map(csvEscape).join(',');
+    });
+
+    const csvContent = '\uFEFF' + [headers.map(csvEscape).join(','), ...rows].join('\r\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `飯腳數簿_食飯報告_${r.startDate}_至_${r.endDate}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast(`已匯出 CSV 報告（共 ${r.entries.length} 餐）！`);
   }
 
   function renderAiProviderFields(provider, currentModel) {
@@ -1755,6 +2290,7 @@
     document.getElementById('setting-ai-key').value = state.settings.aiApiKey || '';
     renderAiProviderFields(state.settings.aiProvider || 'openrouter', state.settings.aiModel);
     document.getElementById('setting-my-name').value = state.settings.myName;
+    document.getElementById('setting-gender').value = state.settings.gender || 'male';
     document.getElementById('setting-payment-note').value = state.settings.paymentNote;
 
     const statusBox = document.getElementById('cloud-status-box');
@@ -2194,13 +2730,92 @@
       const oldName = state.settings.myName;
       const newName = document.getElementById('setting-my-name').value.trim() || '我';
       state.settings.myName = newName;
+      state.settings.gender = document.getElementById('setting-gender').value === 'female' ? 'female' : 'male';
       state.settings.paymentNote = document.getElementById('setting-payment-note').value;
       saveSettingsLocal();
       if (state.draft.selectedDiners.includes(oldName)) {
         state.draft.selectedDiners = state.draft.selectedDiners.map((n) => (n === oldName ? newName : n));
       }
       renderAll();
-      showToast('已儲存個人稱呼及追數範本');
+      showToast('已儲存個人稱呼、性別標準及追數範本');
+    });
+
+    // Dining History Report Controls
+    document.querySelectorAll('[data-report-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const preset = btn.dataset.reportPreset;
+        state.report.preset = preset;
+        const rng = computeDateRangePreset(preset);
+        state.report.startDate = rng.startDate;
+        state.report.endDate = rng.endDate;
+        renderReport();
+      });
+    });
+
+    document.getElementById('report-start-date').addEventListener('change', (e) => {
+      state.report.preset = 'custom';
+      state.report.startDate = e.target.value;
+      renderReport();
+    });
+
+    document.getElementById('report-end-date').addEventListener('change', (e) => {
+      state.report.preset = 'custom';
+      state.report.endDate = e.target.value;
+      renderReport();
+    });
+
+    document.querySelectorAll('[data-report-scope]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.report.scope = btn.dataset.reportScope;
+        renderReport();
+      });
+    });
+
+    document.querySelectorAll('[data-report-gender]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.settings.gender = btn.dataset.reportGender === 'female' ? 'female' : 'male';
+        saveSettingsLocal();
+        renderReport();
+        renderSettings();
+      });
+    });
+
+    document.querySelectorAll('[data-rest-sort]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.report.restSort = btn.dataset.restSort;
+        renderReport();
+      });
+    });
+
+    document.getElementById('btn-toggle-timeline-order').addEventListener('click', () => {
+      state.report.timelineOrder = state.report.timelineOrder === 'desc' ? 'asc' : 'desc';
+      renderReport();
+    });
+
+    document.getElementById('report-timeline-list').addEventListener('click', (e) => {
+      if (e.target.closest('[data-stop-expand="1"]') || e.target.closest('a')) return;
+      const head = e.target.closest('[data-action="toggle-report-bill"]');
+      if (!head) return;
+      const billId = head.dataset.billId;
+      if (state.expandedReportBills.has(billId)) state.expandedReportBills.delete(billId);
+      else state.expandedReportBills.add(billId);
+      renderReport();
+    });
+
+    document.getElementById('btn-copy-report-text').addEventListener('click', async () => {
+      const r = computeDiningReportData();
+      if (r.entries.length === 0) {
+        showToast('此篩選時段內未有紀錄可複製');
+        return;
+      }
+      const txt = buildDiningReportText(r);
+      const ok = await copyTextToClipboard(txt);
+      showToast(ok ? '已複製文字版食飯報告！可直接貼上 WhatsApp / 記事本' : '複製失敗');
+    });
+
+    document.getElementById('btn-export-report-csv').addEventListener('click', () => {
+      const r = computeDiningReportData();
+      exportDiningReportCsv(r);
     });
 
     const addSettingColleague = () => {

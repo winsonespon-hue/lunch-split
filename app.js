@@ -2263,42 +2263,343 @@
     countEl.textContent = `符合條件：${candidates.length} 間餐廳`;
     countEl.style.color = candidates.length > 0 ? 'var(--brand-primary)' : 'var(--amber-primary)';
     spinBtn.disabled = candidates.length === 0;
+    const shareBtn = document.getElementById('btn-share-wheel-link');
+    if (shareBtn) shareBtn.disabled = candidates.length === 0;
   }
 
-  function renderPickerWinnerCard(rest, isSpinning = false) {
-    const box = document.getElementById('picker-result-box');
-    const content = document.getElementById('picker-result-content');
-    if (!box || !content) return;
+  // ==================== Canvas Roulette Wheel Engine ====================
 
-    box.classList.add('visible');
-    box.classList.toggle('spinning', isSpinning);
+  const WHEEL_PALETTE = [
+    '#0f766e', // Jade
+    '#d97706', // Warm Amber
+    '#0d9488', // Deep Teal
+    '#c2410c', // Terracotta
+    '#15803d', // Forest Green
+    '#b45309', // Ochre
+    '#1e293b', // Slate Ink
+    '#0369a1'  // Deep Ocean
+  ];
 
-    if (isSpinning) {
-      content.innerHTML = `
-        <div class="field-hint" style="font-weight:700; color:var(--amber-primary);">🎲 幫你隨機抽緊好食飯堂…</div>
-        <div class="picker-winner-name">${escapeHtml(rest.restaurantName)}</div>
-      `;
-      return;
+  function createWheelController({ canvasId, pointerId, spinBtns = [], onSpinStart, onSpinEnd }) {
+    let items = [];
+    let currentAngle = 0;
+    let isSpinning = false;
+    let animFrameId = null;
+    let lastTickSlice = -1;
+
+    function getCanvas() {
+      return document.getElementById(canvasId);
     }
 
-    content.innerHTML = `
-      <div class="field-hint" style="font-weight:700; color:var(--brand-primary);">🎉 今日就食呢間！</div>
+    function triggerPointerTick() {
+      const ptr = document.getElementById(pointerId);
+      if (!ptr) return;
+      ptr.classList.add('tick');
+      setTimeout(() => ptr.classList.remove('tick'), 65);
+    }
+
+    function truncateLabel(text, maxChars) {
+      const s = String(text || '').trim();
+      return s.length > maxChars ? s.slice(0, maxChars - 1) + '…' : s;
+    }
+
+    function draw(angle = currentAngle) {
+      const canvas = getCanvas();
+      if (!canvas) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      const displaySize = Math.max(240, Math.round(canvas.clientWidth || 330));
+      const targetPx = Math.round(displaySize * dpr);
+      if (canvas.width !== targetPx || canvas.height !== targetPx) {
+        canvas.width = targetPx;
+        canvas.height = targetPx;
+      }
+
+      const ctx = canvas.getContext('2d');
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      const size = displaySize;
+      const cx = size / 2;
+      const cy = size / 2;
+      const outerR = size / 2 - 4;
+      const wheelR = outerR - 8;
+
+      ctx.clearRect(0, 0, size, size);
+
+      // 外環金屬邊框
+      ctx.beginPath();
+      ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+      ctx.fillStyle = '#1c1917';
+      ctx.fill();
+
+      const count = items.length;
+      if (count === 0) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, wheelR, 0, Math.PI * 2);
+        ctx.fillStyle = '#e7e3da';
+        ctx.fill();
+        ctx.fillStyle = '#78716c';
+        ctx.font = '700 14px "Plus Jakarta Sans", "Noto Sans TC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('暫無符合條件餐廳', cx, cy);
+        ctx.restore();
+        return;
+      }
+
+      const sliceAngle = (Math.PI * 2) / count;
+
+      for (let i = 0; i < count; i++) {
+        const startA = angle + i * sliceAngle;
+        const endA = startA + sliceAngle;
+        const fill = WHEEL_PALETTE[i % WHEEL_PALETTE.length];
+
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, wheelR, startA, endA);
+        ctx.closePath();
+        ctx.fillStyle = fill;
+        ctx.fill();
+
+        ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        // 繪製餐廳名稱文字
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(startA + sliceAngle / 2);
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = '#ffffff';
+        const fontSize = count <= 6 ? 14 : count <= 10 ? 12.5 : 11;
+        const maxChars = count <= 6 ? 10 : count <= 10 ? 8 : 7;
+        ctx.font = `700 ${fontSize}px "Plus Jakarta Sans", "Noto Sans TC", sans-serif`;
+        ctx.shadowColor = 'rgba(0,0,0,0.35)';
+        ctx.shadowBlur = 3;
+        const maxTextWidth = Math.max(40, wheelR - 58);
+        ctx.fillText(truncateLabel(items[i].restaurantName, maxChars), wheelR - 14, 0, maxTextWidth);
+        ctx.restore();
+      }
+
+      // 外環小金釘裝飾
+      const pegCount = Math.max(count, 12);
+      for (let p = 0; p < pegCount; p++) {
+        const pegA = angle + (p * Math.PI * 2) / pegCount;
+        const px = cx + Math.cos(pegA) * (wheelR + 4);
+        const py = cy + Math.sin(pegA) * (wheelR + 4);
+        ctx.beginPath();
+        ctx.arc(px, py, 2.3, 0, Math.PI * 2);
+        ctx.fillStyle = p % 2 === 0 ? '#fbbf24' : '#f5f2eb';
+        ctx.fill();
+      }
+
+      // 中心內圈陰影裝飾
+      ctx.beginPath();
+      ctx.arc(cx, cy, 38, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(28, 25, 23, 0.22)';
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function setButtonsDisabled(disabled) {
+      spinBtns.forEach((id) => {
+        const btn = document.getElementById(id);
+        if (btn) btn.disabled = disabled || items.length === 0;
+      });
+    }
+
+    function setItems(list) {
+      cancelAnimationFrame(animFrameId);
+      isSpinning = false;
+      // 最多放 16 個扇區保持手機文字清晰
+      items = Array.isArray(list) ? list.slice(0, 16) : [];
+      currentAngle = 0;
+      lastTickSlice = -1;
+      setButtonsDisabled(false);
+      draw(currentAngle);
+    }
+
+    function spin() {
+      if (isSpinning || items.length === 0) return;
+      isSpinning = true;
+      setButtonsDisabled(true);
+      if (onSpinStart) onSpinStart();
+
+      const count = items.length;
+      const sliceAngle = (Math.PI * 2) / count;
+
+      // 選出今次幸運餐廳（盡量唔好連續兩次同一個）
+      let eligibleIdx = items.map((_, i) => i);
+      if (count > 1 && lastPickedRestaurantName) {
+        const alt = eligibleIdx.filter((i) => items[i].restaurantName !== lastPickedRestaurantName);
+        if (alt.length > 0) eligibleIdx = alt;
+      }
+      const winnerIdx = eligibleIdx[Math.floor(Math.random() * eligibleIdx.length)];
+      const winner = items[winnerIdx];
+
+      // 12 點方向係 1.5 * Math.PI；令 winnerIdx 扇區精準停喺 12 點指針下
+      const jitter = (Math.random() - 0.5) * sliceAngle * 0.48;
+      const targetMod = (((1.5 * Math.PI - (winnerIdx + 0.5) * sliceAngle + jitter) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+      const currentMod = ((currentAngle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+      let deltaMod = targetMod - currentMod;
+      if (deltaMod <= 0) deltaMod += Math.PI * 2;
+
+      const extraSpins = (6 + Math.floor(Math.random() * 3)) * Math.PI * 2;
+      const startAngle = currentAngle;
+      const totalDelta = extraSpins + deltaMod;
+      const duration = 4000;
+      const t0 = performance.now();
+
+      function step(now) {
+        const elapsed = now - t0;
+        const progress = Math.min(1, elapsed / duration);
+        // easeOutQuint：起步快、臨停緩慢扣人心弦
+        const eased = 1 - Math.pow(1 - progress, 5);
+        currentAngle = startAngle + totalDelta * eased;
+        draw(currentAngle);
+
+        // 偵測跨過扇區邊界時輕微撥動指針
+        const normPointer = (((1.5 * Math.PI - currentAngle) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+        const curSlice = Math.floor(normPointer / sliceAngle) % count;
+        if (curSlice !== lastTickSlice) {
+          lastTickSlice = curSlice;
+          triggerPointerTick();
+        }
+
+        if (progress < 1) {
+          animFrameId = requestAnimationFrame(step);
+        } else {
+          isSpinning = false;
+          lastPickedRestaurantName = winner.restaurantName;
+          setButtonsDisabled(false);
+          if (onSpinEnd) onSpinEnd(winner);
+        }
+      }
+
+      animFrameId = requestAnimationFrame(step);
+    }
+
+    return { setItems, draw, spin, isSpinning: () => isSpinning };
+  }
+
+  // ==================== Shareable Public Wheel URL Codec ====================
+
+  function encodeWheelShareData(restaurants, filterLabel) {
+    const compact = {
+      t: filterLabel || '今日食乜好？',
+      r: restaurants.slice(0, 30).map((x) => [
+        String(x.restaurantName || '').trim(),
+        String(x.district || '').trim(),
+        Number(x.avgRating || 0),
+        Number(x.avgMySpend || 0)
+      ])
+    };
+    const jsonStr = JSON.stringify(compact);
+    const bytes = new TextEncoder().encode(jsonStr);
+    let bin = '';
+    bytes.forEach((b) => { bin += String.fromCharCode(b); });
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function decodeWheelShareData(encoded) {
+    try {
+      let b64 = String(encoded || '').replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const jsonStr = new TextDecoder().decode(bytes);
+      const obj = JSON.parse(jsonStr);
+      if (!obj || !Array.isArray(obj.r)) return null;
+      const restaurants = obj.r
+        .filter((row) => Array.isArray(row) && row[0])
+        .map((row) => ({
+          restaurantName: String(row[0]).trim(),
+          district: String(row[1] || '').trim(),
+          avgRating: Number(row[2] || 0),
+          avgMySpend: Number(row[3] || 0),
+          visits: 0,
+          openRiceUrl: buildOpenRiceUrl(String(row[0]).trim())
+        }));
+      return { title: String(obj.t || '今日食乜好？'), restaurants };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function buildShareableWheelUrl(candidates) {
+    const selDist = document.getElementById('picker-district')?.value || 'all';
+    const minRating = Number(document.getElementById('picker-min-rating')?.value || 0);
+    const parts = [];
+    if (selDist && selDist !== 'all' && selDist !== '__untagged__') parts.push(selDist);
+    if (minRating > 0) parts.push(`${minRating}星以上`);
+    const label = parts.length > 0 ? `${parts.join('・')}飯堂輪盤` : '同事食飯幸運輪盤';
+
+    const token = encodeWheelShareData(candidates, label);
+    const base = `${window.location.origin}${window.location.pathname}`;
+    return { url: `${base}?wheel=${token}`, label };
+  }
+
+  async function handleShareWheelLink() {
+    const candidates = getFilteredPickerCandidates();
+    if (candidates.length === 0) {
+      showToast('目前篩選條件下冇符合嘅餐廳，請先放寬地區或星級條件');
+      return;
+    }
+    const { url, label } = buildShareableWheelUrl(candidates);
+    const shareMsg = `🎡 今日唔知食乜好？一齊轉下呢個「${label}」（共 ${candidates.length} 間心水餐廳，抽完直接睇 OpenRice）：\n${url}`;
+    const ok = await copyTextToClipboard(shareMsg);
+    showToast(ok ? '已複製分享輪盤連結及邀請訊息！可直接貼去 WhatsApp 群組' : '複製失敗', 3800);
+  }
+
+  function renderWinnerHtml(rest, { includeCopyResult = true, isShared = false } = {}) {
+    const resCopyBtnId = isShared ? 'btn-shared-copy-winner' : 'btn-modal-copy-winner';
+    return `
+      <div class="field-hint" style="font-weight:800; color:var(--brand-primary);">🎉 幸運輪盤結果 — 今日就食呢間！</div>
       <div class="picker-winner-name">${escapeHtml(rest.restaurantName)}</div>
       <div class="picker-winner-meta">
-        ${rest.district ? `<span class="district-pill">📍 ${escapeHtml(rest.district)}</span>` : '<span class="meta-pill">未標記地區</span>'}
-        ${rest.avgRating > 0 ? `<span class="rating-pill">${formatStarsDisplay(rest.avgRating)} ${rest.avgRating}★</span>` : '<span class="meta-pill">未評分</span>'}
-        <span class="meta-pill num">去過 ${rest.visits} 次</span>
+        ${rest.district ? `<span class="district-pill">📍 ${escapeHtml(rest.district)}</span>` : ''}
+        ${rest.avgRating > 0 ? `<span class="rating-pill">${formatStarsDisplay(rest.avgRating)} ${rest.avgRating}★</span>` : ''}
+        ${rest.visits > 0 ? `<span class="meta-pill num">去過 ${rest.visits} 次</span>` : ''}
         ${rest.avgMySpend > 0 ? `<span class="meta-pill num">人均約 ${formatMoney(rest.avgMySpend)}</span>` : ''}
-        ${rest.lastDate ? `<span class="meta-pill">上次：${escapeHtml(rest.lastDate)}</span>` : ''}
       </div>
       <div style="display:flex; gap:8px; flex-wrap:wrap;">
-        <a class="btn btn-sm btn-primary" href="${escapeHtml(rest.openRiceUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">去 OpenRice 睇地址 / 食評 ↗</a>
-        <button id="btn-respin-restaurant" class="btn btn-sm btn-outline" type="button">再抽過另一間 🎲</button>
+        <a class="btn btn-sm btn-primary" href="${escapeHtml(rest.openRiceUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none; flex:1;">去 OpenRice 睇地址 / 食評 ↗</a>
+        ${includeCopyResult ? `<button id="${resCopyBtnId}" class="btn btn-sm btn-outline" type="button">複製結果貼 WhatsApp</button>` : ''}
       </div>
     `;
-
-    document.getElementById('btn-respin-restaurant')?.addEventListener('click', spinRandomRestaurant);
   }
+
+  // 內置彈窗輪盤控制器
+  const modalWheel = createWheelController({
+    canvasId: 'modal-wheel-canvas',
+    pointerId: 'modal-wheel-pointer',
+    spinBtns: ['btn-modal-wheel-spin', 'btn-modal-spin-again'],
+    onSpinStart: () => {
+      document.getElementById('modal-wheel-winner')?.classList.remove('visible');
+    },
+    onSpinEnd: (winner) => {
+      const box = document.getElementById('modal-wheel-winner');
+      if (box) {
+        box.innerHTML = renderWinnerHtml(winner, { includeCopyResult: true, isShared: false });
+        box.classList.add('visible');
+        document.getElementById('btn-modal-copy-winner')?.addEventListener('click', async () => {
+          const msg = `🎡 今日食飯輪盤抽中咗：【${winner.restaurantName}】${winner.district ? `（${winner.district}）` : ''}${winner.avgRating ? ` ★${winner.avgRating}` : ''}\n🍽️ OpenRice：${winner.openRiceUrl}`;
+          const ok = await copyTextToClipboard(msg);
+          showToast(ok ? '已複製抽籤結果及 OpenRice 連結！' : '複製失敗');
+        });
+      }
+      // 同步顯示喺背後卡片方便關閉後參考
+      const cardBox = document.getElementById('picker-result-box');
+      const cardContent = document.getElementById('picker-result-content');
+      if (cardBox && cardContent) {
+        cardContent.innerHTML = renderWinnerHtml(winner, { includeCopyResult: false });
+        cardBox.classList.add('visible');
+        cardBox.classList.remove('spinning');
+      }
+    }
+  });
 
   function spinRandomRestaurant() {
     const candidates = getFilteredPickerCandidates();
@@ -2307,29 +2608,105 @@
       return;
     }
 
-    clearInterval(pickerSpinTimer);
+    const selDist = document.getElementById('picker-district')?.value || 'all';
+    const minRating = Number(document.getElementById('picker-min-rating')?.value || 0);
+    const descParts = [];
+    if (selDist !== 'all' && selDist !== '__untagged__') descParts.push(`地區：${selDist}`);
+    if (minRating > 0) descParts.push(`${minRating}★ 或以上`);
+    descParts.push(`共 ${candidates.length} 間候選`);
+    document.getElementById('wheel-modal-subtitle').textContent = descParts.join(' · ');
 
-    // 盡量避免連續兩次抽中同一間（當候選 >= 2 間）
-    let pool = candidates;
-    if (candidates.length > 1 && lastPickedRestaurantName) {
-      const alt = candidates.filter((c) => c.restaurantName !== lastPickedRestaurantName);
-      if (alt.length > 0) pool = alt;
+    document.getElementById('modal-wheel-winner')?.classList.remove('visible');
+    document.getElementById('wheel-modal').classList.add('open');
+
+    // 等 Modal 顯示後再繪製 HiDPI Canvas 並立即自動開轉
+    requestAnimationFrame(() => {
+      modalWheel.setItems(candidates);
+      modalWheel.spin();
+    });
+  }
+
+  // ==================== Public Shared Wheel Mode (?wheel=...) ====================
+
+  let sharedWheelAllRestaurants = [];
+  const sharedWheel = createWheelController({
+    canvasId: 'shared-wheel-canvas',
+    pointerId: 'shared-wheel-pointer',
+    spinBtns: ['btn-shared-wheel-spin', 'btn-shared-wheel-spin-main'],
+    onSpinStart: () => {
+      document.getElementById('shared-wheel-winner')?.classList.remove('visible');
+    },
+    onSpinEnd: (winner) => {
+      const box = document.getElementById('shared-wheel-winner');
+      if (!box) return;
+      box.innerHTML = renderWinnerHtml(winner, { includeCopyResult: true, isShared: true });
+      box.classList.add('visible');
+      document.getElementById('btn-shared-copy-winner')?.addEventListener('click', async () => {
+        const msg = `🎡 今日食飯輪盤抽中咗：【${winner.restaurantName}】${winner.district ? `（${winner.district}）` : ''}${winner.avgRating ? ` ★${winner.avgRating}` : ''}\n🍽️ OpenRice：${winner.openRiceUrl}`;
+        const ok = await copyTextToClipboard(msg);
+        showToast(ok ? '已複製抽籤結果及 OpenRice 連結！' : '複製失敗');
+      });
     }
-    const winner = pool[Math.floor(Math.random() * pool.length)];
+  });
 
-    let ticks = 0;
-    const totalTicks = candidates.length > 1 ? 8 : 3;
-    pickerSpinTimer = setInterval(() => {
-      ticks++;
-      if (ticks < totalTicks) {
-        const preview = candidates[Math.floor(Math.random() * candidates.length)];
-        renderPickerWinnerCard(preview, true);
-      } else {
-        clearInterval(pickerSpinTimer);
-        lastPickedRestaurantName = winner.restaurantName;
-        renderPickerWinnerCard(winner, false);
-      }
-    }, 80);
+  function applySharedWheelFilters() {
+    const selDist = document.getElementById('shared-picker-district')?.value || 'all';
+    const minRating = Number(document.getElementById('shared-picker-min-rating')?.value || 0);
+
+    const filtered = sharedWheelAllRestaurants.filter((r) => {
+      if (selDist !== 'all' && r.district !== selDist) return false;
+      if (minRating > 0 && r.avgRating < minRating) return false;
+      return true;
+    });
+
+    sharedWheel.setItems(filtered);
+    document.getElementById('shared-wheel-winner')?.classList.remove('visible');
+
+    const pillsEl = document.getElementById('shared-wheel-pills');
+    if (pillsEl) {
+      pillsEl.innerHTML = filtered.length > 0
+        ? filtered.map((r) => `<span class="wheel-mini-chip">${escapeHtml(r.restaurantName)}${r.avgRating > 0 ? ` ★${r.avgRating}` : ''}</span>`).join('')
+        : '<span class="field-hint">此篩選條件暫無餐廳，請調低評分或揀「全部地區」</span>';
+    }
+  }
+
+  function initSharedWheelMode(encodedParam) {
+    document.body.classList.remove('is-locked');
+    document.body.classList.add('is-shared-wheel');
+
+    const decoded = decodeWheelShareData(encodedParam);
+    if (!decoded || decoded.restaurants.length === 0) {
+      document.getElementById('shared-wheel-title').textContent = '輪盤連結無效或已損毀';
+      document.getElementById('shared-wheel-subtitle').textContent = '請叫分享畀你嘅同事重新複製一次完整連結。';
+      document.getElementById('btn-shared-wheel-spin').disabled = true;
+      document.getElementById('btn-shared-wheel-spin-main').disabled = true;
+      return;
+    }
+
+    sharedWheelAllRestaurants = decoded.restaurants;
+    document.getElementById('shared-wheel-title').textContent = decoded.title;
+    document.getElementById('shared-wheel-subtitle').textContent = `共 ${decoded.restaurants.length} 間精選餐廳 · 撳一下轉動輪盤即刻決定！`;
+
+    // 若分享清單包含多個地區或有星級，顯示篩選器方便同事再微調
+    const districts = uniqueNames(decoded.restaurants.map((r) => r.district).filter(Boolean));
+    const hasRatings = decoded.restaurants.some((r) => r.avgRating > 0);
+    if (districts.length > 1 || hasRatings) {
+      const filtersWrap = document.getElementById('shared-wheel-filters');
+      filtersWrap.style.display = 'grid';
+      const distSel = document.getElementById('shared-picker-district');
+      distSel.innerHTML =
+        `<option value="all">全部地區（${decoded.restaurants.length} 間）</option>` +
+        districts.map((d) => `<option value="${escapeHtml(d)}">📍 ${escapeHtml(d)}</option>`).join('');
+      distSel.addEventListener('change', applySharedWheelFilters);
+      document.getElementById('shared-picker-min-rating').addEventListener('change', applySharedWheelFilters);
+    }
+
+    document.getElementById('btn-shared-wheel-spin').addEventListener('click', () => sharedWheel.spin());
+    document.getElementById('btn-shared-wheel-spin-main').addEventListener('click', () => sharedWheel.spin());
+
+    requestAnimationFrame(() => {
+      applySharedWheelFilters();
+    });
   }
 
   function renderReport() {
@@ -2745,6 +3122,7 @@
   function closeModals() {
     document.getElementById('wa-modal').classList.remove('open');
     document.getElementById('lightbox-modal').classList.remove('open');
+    document.getElementById('wheel-modal')?.classList.remove('open');
   }
 
   // ==================== Event Listeners ====================
@@ -3151,16 +3529,26 @@
         const candidates = getFilteredPickerCandidates();
         const countEl = document.getElementById('picker-candidate-count');
         const spinBtn = document.getElementById('btn-spin-restaurant');
+        const shareBtn = document.getElementById('btn-share-wheel-link');
         if (countEl) {
           countEl.textContent = `符合條件：${candidates.length} 間餐廳`;
           countEl.style.color = candidates.length > 0 ? 'var(--brand-primary)' : 'var(--amber-primary)';
         }
         if (spinBtn) spinBtn.disabled = candidates.length === 0;
+        if (shareBtn) shareBtn.disabled = candidates.length === 0;
         document.getElementById('picker-result-box')?.classList.remove('visible');
       });
     });
 
     document.getElementById('btn-spin-restaurant')?.addEventListener('click', spinRandomRestaurant);
+    document.getElementById('btn-share-wheel-link')?.addEventListener('click', handleShareWheelLink);
+    document.getElementById('wheel-modal-close')?.addEventListener('click', closeModals);
+    document.getElementById('wheel-modal')?.addEventListener('click', (e) => {
+      if (e.target.id === 'wheel-modal') closeModals();
+    });
+    document.getElementById('btn-modal-wheel-spin')?.addEventListener('click', () => modalWheel.spin());
+    document.getElementById('btn-modal-spin-again')?.addEventListener('click', () => modalWheel.spin());
+    document.getElementById('btn-modal-share-wheel')?.addEventListener('click', handleShareWheelLink);
 
     // Dining History Report Controls
     document.querySelectorAll('[data-report-preset]').forEach((btn) => {
@@ -3433,6 +3821,14 @@
   // ==================== Bootstrap ====================
 
   async function init() {
+    // 1. 若網址附帶 ?wheel=... 參數，直接進入「公開分享幸運輪盤模式」（免登入，零私人賬目資料）
+    const urlParams = new URLSearchParams(window.location.search);
+    const sharedWheelParam = urlParams.get('wheel');
+    if (sharedWheelParam) {
+      initSharedWheelMode(sharedWheelParam);
+      return;
+    }
+
     bindEvents();
 
     const hasSessionUnlock = (() => {

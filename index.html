@@ -14,6 +14,56 @@
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body class="is-locked">
+  <!-- ==================== Public Shared Roulette Wheel Screen (?wheel=...) ==================== -->
+  <section id="shared-wheel-screen" class="shared-wheel-screen" aria-label="同事分享食飯幸運輪盤">
+    <div class="shared-wheel-container">
+      <div class="shared-wheel-card">
+        <div class="auth-header" style="margin-bottom:14px;">
+          <div class="auth-brand-icon" aria-hidden="true">🎡</div>
+          <h1 id="shared-wheel-title" class="auth-title">今日食乜好？幸運輪盤</h1>
+          <p id="shared-wheel-subtitle" class="auth-sub">一撳轉動輪盤，即刻決定今日飯堂！</p>
+        </div>
+
+        <div id="shared-wheel-filters" class="picker-filters" style="margin-bottom:10px; display:none;">
+          <div class="field">
+            <label for="shared-picker-district">篩選地區</label>
+            <select id="shared-picker-district" class="select"></select>
+          </div>
+          <div class="field">
+            <label for="shared-picker-min-rating">最低評分</label>
+            <select id="shared-picker-min-rating" class="select">
+              <option value="0">不限評分</option>
+              <option value="3">★★★ 3 星或以上</option>
+              <option value="4">★★★★ 4 星或以上</option>
+              <option value="5">★★★★★ 只抽 5 星</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="wheel-stage">
+          <svg id="shared-wheel-pointer" class="wheel-pointer" viewBox="0 0 36 42" fill="none" aria-hidden="true">
+            <path d="M18 40L3 12C1.5 8 4.4 3 9 3H27C31.6 3 34.5 8 33 12L18 40Z" fill="#dc2626" stroke="#ffffff" stroke-width="2.5"/>
+            <circle cx="18" cy="12" r="4" fill="#ffffff"/>
+          </svg>
+          <canvas id="shared-wheel-canvas" class="wheel-canvas" width="330" height="330"></canvas>
+          <button id="btn-shared-wheel-spin" class="wheel-center-btn" type="button" aria-label="開始轉動輪盤">轉！</button>
+        </div>
+
+        <button id="btn-shared-wheel-spin-main" class="btn btn-lg btn-primary btn-block" type="button">
+          🎡 轉動幸運輪盤！
+        </button>
+
+        <div id="shared-wheel-winner" class="wheel-winner-banner" aria-live="polite"></div>
+
+        <div id="shared-wheel-pills" class="wheel-candidate-pills"></div>
+      </div>
+
+      <p class="shared-footer-note">
+        由「飯腳數簿」分享嘅公開抽餐廳輪盤（不含任何私人記賬資料）
+      </p>
+    </div>
+  </section>
+
   <!-- ==================== Auth Lock Screen ==================== -->
   <section id="auth-lock-screen" class="auth-lock-screen" aria-label="登入驗證畫面">
     <div class="auth-card">
@@ -454,8 +504,11 @@
           </div>
 
           <div class="picker-actions-row">
-            <button id="btn-spin-restaurant" class="btn btn-primary" type="button" style="flex:1; min-width:200px;">
-              🎲 幫我 Random 抽一間！
+            <button id="btn-spin-restaurant" class="btn btn-primary" type="button" style="flex:1; min-width:190px;">
+              🎡 打開幸運輪盤抽一間！
+            </button>
+            <button id="btn-share-wheel-link" class="btn btn-whatsapp" type="button">
+              🔗 分享輪盤連結畀同事
             </button>
           </div>
 
@@ -727,6 +780,33 @@
         <span>設定</span>
       </button>
     </nav>
+  </div>
+
+  <!-- ==================== Roulette Wheel Popup Modal ==================== -->
+  <div id="wheel-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="wheel-modal-title">
+    <div class="modal-sheet wheel-modal-sheet">
+      <div class="modal-header">
+        <h3 id="wheel-modal-title" class="modal-title">🎡 今日食乜好？幸運輪盤</h3>
+        <button id="wheel-modal-close" class="btn btn-icon btn-secondary" type="button" aria-label="關閉">✕</button>
+      </div>
+      <div id="wheel-modal-subtitle" class="field-hint" style="margin-top:-6px;"></div>
+
+      <div class="wheel-stage">
+        <svg id="modal-wheel-pointer" class="wheel-pointer" viewBox="0 0 36 42" fill="none" aria-hidden="true">
+          <path d="M18 40L3 12C1.5 8 4.4 3 9 3H27C31.6 3 34.5 8 33 12L18 40Z" fill="#dc2626" stroke="#ffffff" stroke-width="2.5"/>
+          <circle cx="18" cy="12" r="4" fill="#ffffff"/>
+        </svg>
+        <canvas id="modal-wheel-canvas" class="wheel-canvas" width="330" height="330"></canvas>
+        <button id="btn-modal-wheel-spin" class="wheel-center-btn" type="button" aria-label="轉動輪盤">轉！</button>
+      </div>
+
+      <div id="modal-wheel-winner" class="wheel-winner-banner" aria-live="polite"></div>
+
+      <div class="wheel-actions-grid">
+        <button id="btn-modal-spin-again" class="btn btn-primary" type="button">🎡 轉動輪盤</button>
+        <button id="btn-modal-share-wheel" class="btn btn-whatsapp" type="button">🔗 分享輪盤連結</button>
+      </div>
+    </div>
   </div>
 
   <!-- ==================== WhatsApp Reminder Modal ==================== -->

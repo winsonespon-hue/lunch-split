@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=20261208" />
 </head>
 <body class="is-locked">
   <!-- ==================== Public Shared Roulette Wheel Screen (?wheel=...) ==================== -->
@@ -60,6 +60,36 @@
 
       <p class="shared-footer-note">
         由「飯腳數簿」分享嘅公開抽餐廳輪盤（不含任何私人記賬資料）
+      </p>
+    </div>
+  </section>
+
+  <!-- ==================== Public Colleague Rating Screen (?rate=...) ==================== -->
+  <section id="public-rate-screen" class="public-rate-screen" aria-label="同事餐廳評分頁">
+    <div class="shared-wheel-container">
+      <div class="shared-wheel-card">
+        <div class="auth-header" style="margin-bottom:16px;">
+          <div class="auth-brand-icon" aria-hidden="true" style="background:var(--amber-accent);">★</div>
+          <h1 id="public-rate-title" class="auth-title">幫今次食過嘅餐廳評個分！</h1>
+          <p id="public-rate-subtitle" class="auth-sub">你嘅 1–5 星評分會同大家一齊計平均星數，幫之後「唔知食乜好」揀好食飯堂</p>
+        </div>
+
+        <div id="public-rate-error" class="auth-error" role="alert"></div>
+        <div id="public-rate-list" class="rate-card-list"></div>
+
+        <button id="btn-submit-public-ratings" class="btn btn-lg btn-primary btn-block" type="button">
+          ⭐ 提交我嘅評分
+        </button>
+
+        <div id="public-rate-success" class="rate-success-box" style="display:none;">
+          <div style="font-size:44px; line-height:1;">🎉</div>
+          <h2 style="margin:10px 0 6px; font-size:20px; font-weight:800;">多謝你嘅評分！</h2>
+          <p id="public-rate-success-desc" class="field-hint" style="font-size:13.5px;"></p>
+        </div>
+      </div>
+
+      <p class="shared-footer-note">
+        由「飯腳數簿」提供嘅公開餐廳評分頁（免登入・不會顯示任何私人賬目）
       </p>
     </div>
   </section>
@@ -840,7 +870,7 @@
   <!-- ==================== Toast Notification ==================== -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="./config.js"></script>
-  <script src="./app.js"></script>
+  <script src="./config.js?v=20261208"></script>
+  <script src="./app.js?v=20261208"></script>
 </body>
 </html>

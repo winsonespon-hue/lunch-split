@@ -201,6 +201,38 @@
     return '★'.repeat(r) + '☆'.repeat(5 - r);
   }
 
+  /**
+   * 合併「我自己的評分」＋「所有同事透過連結提交嘅評分」，計算該張單真實平均星數
+   */
+  function getBillCombinedRating(bill) {
+    const meta = parseBillMeta(bill);
+    const myName = (state && state.settings && state.settings.myName) || '我';
+    const byRater = {};
+
+    if (meta.rating >= 1 && meta.rating <= 5) {
+      byRater[myName] = { rater: myName, rating: meta.rating, comment: '', isOwner: true };
+    }
+
+    const remoteRatings = Array.isArray(bill && bill.ratings) ? bill.ratings : [];
+    remoteRatings.forEach((r) => {
+      const score = Math.round(Number(r.rating) || 0);
+      const rater = String(r.colleagueName || '').trim();
+      if (!rater || score < 1 || score > 5) return;
+      byRater[rater] = {
+        rater,
+        rating: score,
+        comment: String(r.comment || '').trim(),
+        isOwner: rater === myName
+      };
+    });
+
+    const entries = Object.values(byRater);
+    const count = entries.length;
+    const sum = entries.reduce((acc, e) => acc + e.rating, 0);
+    const avg = count > 0 ? Math.round((sum / count) * 10) / 10 : 0;
+    return { avg, count, sum, entries };
+  }
+
   function createEmptyDraft(myNameOverride) {
     const today = getTodayString();
     const myName = myNameOverride || (typeof state !== 'undefined' && state.settings && state.settings.myName) || DEFAULT_CFG.MY_NAME || '我';
@@ -942,6 +974,66 @@
     });
   }
 
+  function encodeRateShareData(colleagueName, meals) {
+    const gasUrl = (state.settings.gasUrl || '').trim();
+    const seenBill = new Set();
+    const compactMeals = [];
+    meals.forEach((m) => {
+      if (!m.billId || seenBill.has(m.billId)) return;
+      seenBill.add(m.billId);
+      const bill = state.bills.find((b) => b.id === m.billId);
+      const meta = bill ? parseBillMeta(bill) : { district: '' };
+      compactMeals.push([
+        String(m.billId),
+        String(m.restaurantName || '餐廳').trim(),
+        String(m.date || '').slice(0, 10),
+        String(meta.district || '').trim()
+      ]);
+    });
+    const payload = {
+      u: gasUrl,
+      c: String(colleagueName || '').trim(),
+      m: compactMeals.slice(0, 20)
+    };
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    let bin = '';
+    bytes.forEach((b) => { bin += String.fromCharCode(b); });
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function decodeRateShareData(encoded) {
+    try {
+      let b64 = String(encoded || '').replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const obj = JSON.parse(new TextDecoder().decode(bytes));
+      if (!obj || !obj.u || !obj.c || !Array.isArray(obj.m)) return null;
+      const meals = obj.m
+        .filter((row) => Array.isArray(row) && row[0] && row[1])
+        .map((row) => ({
+          billId: String(row[0]),
+          restaurantName: String(row[1]),
+          date: String(row[2] || ''),
+          district: String(row[3] || ''),
+          openRiceUrl: buildOpenRiceUrl(String(row[1]))
+        }));
+      return { gasUrl: String(obj.u), colleagueName: String(obj.c), meals };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function buildPublicRatingUrl(colleagueName, targetMeals) {
+    if (!state.settings.gasUrl || !state.settings.gasUrl.trim() || !targetMeals || targetMeals.length === 0) {
+      return '';
+    }
+    const token = encodeRateShareData(colleagueName, targetMeals);
+    const base = `${window.location.origin}${window.location.pathname}`;
+    return `${base}?rate=${token}`;
+  }
+
   function buildWhatsAppMessage(personSummary, includePaid = false) {
     const targetMeals = includePaid
       ? personSummary.meals
@@ -972,6 +1064,13 @@
     lines.push(`💰 總共：${formatMoney(total)}`);
     if (state.settings.paymentNote && state.settings.paymentNote.trim()) {
       lines.push(state.settings.paymentNote.trim());
+    }
+
+    const rateUrl = buildPublicRatingUrl(personSummary.colleagueName, targetMeals);
+    if (rateUrl) {
+      lines.push('');
+      lines.push(`⭐ 順手幫今次食過嘅餐廳評個分（1–5星），計埋大家平均分幫下次揀飯堂：`);
+      lines.push(rateUrl);
     }
 
     return lines.join('\n');
@@ -1796,6 +1895,7 @@
     container.innerHTML = filtered
       .map((bill) => {
         const meta = parseBillMeta(bill);
+        const combinedRating = getBillCombinedRating(bill);
         const nutritionMap = calculateBillNutritionByPerson(bill);
         const isOpen = state.expandedHistoryBills.has(bill.id);
         const others = (bill.splits || []).filter((s) => !s.isSelf && s.finalAmount > 0);
@@ -1838,6 +1938,12 @@
           })
           .join('');
 
+        const ratersHtml = combinedRating.count > 0
+          ? `<div class="raters-breakdown-box">
+              ${combinedRating.entries.map((r) => `<span class="rater-chip">${escapeHtml(r.rater)} ${r.rating}★${r.comment ? ` · ${escapeHtml(r.comment)}` : ''}</span>`).join('')}
+            </div>`
+          : '';
+
         return `
           <article class="bill-card">
             <div class="bill-card-head" data-action="toggle-history-bill" data-bill-id="${escapeHtml(bill.id)}">
@@ -1845,7 +1951,7 @@
                 <div class="bill-restaurant" style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                   <span>${escapeHtml(bill.restaurantName)}</span>
                   ${meta.district ? `<span class="district-pill">📍 ${escapeHtml(meta.district)}</span>` : ''}
-                  ${meta.rating ? `<span class="rating-pill">★ ${meta.rating}</span>` : ''}
+                  ${combinedRating.avg > 0 ? `<span class="rating-pill">★ ${combinedRating.avg}${combinedRating.count > 1 ? ` (${combinedRating.count}人)` : ''}</span>` : ''}
                   <a class="openrice-link" href="${escapeHtml(buildOpenRiceUrl(bill.restaurantName))}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">OpenRice ↗</a>
                 </div>
                 <div class="bill-date-row">
@@ -1863,6 +1969,7 @@
             </div>
             <div class="bill-card-body ${isOpen ? 'open' : ''}">
               ${meta.cleanNotes ? `<div class="field-hint">備註：${escapeHtml(meta.cleanNotes)}</div>` : ''}
+              ${ratersHtml}
               <div>${splitsRows}</div>
               <div class="bill-detail-actions">
                 ${
@@ -2056,12 +2163,16 @@
           .map((s) => s.colleagueName)
       );
 
+      const combinedRating = getBillCombinedRating(bill);
       entries.push({
         bill,
         date: bDate,
         restaurantName: (bill.restaurantName || '未命名餐廳').trim(),
         district: meta.district,
-        rating: meta.rating,
+        rating: combinedRating.avg,
+        ratingCount: combinedRating.count,
+        ratingSum: combinedRating.sum,
+        ratingEntries: combinedRating.entries,
         cleanNotes: meta.cleanNotes,
         openRiceUrl: buildOpenRiceUrl(bill.restaurantName || '餐廳'),
         totalAmount: round2(Number(bill.totalAmount) || 0),
@@ -2096,7 +2207,7 @@
     const avgKcalPct = rda.kcal > 0 ? Math.round((avgKcal / rda.kcal) * 100) : 0;
     const avgProteinPct = rda.protein > 0 ? Math.round((avgProtein / rda.protein) * 100) : 0;
 
-    // 常去餐廳排行統計（含地區與平均星級）
+    // 常去餐廳排行統計（含地區與所有有評分者嘅真實平均星級）
     const restMap = {};
     entries.forEach((e) => {
       const key = e.restaurantName;
@@ -2120,9 +2231,9 @@
       if (e.district && (!restMap[key].district || e.date >= restMap[key].lastDate)) {
         restMap[key].district = e.district;
       }
-      if (e.rating > 0) {
-        restMap[key].ratingSum += e.rating;
-        restMap[key].ratingCount++;
+      if (e.ratingCount > 0) {
+        restMap[key].ratingSum += e.ratingSum;
+        restMap[key].ratingCount += e.ratingCount;
         restMap[key].avgRating = Math.round((restMap[key].ratingSum / restMap[key].ratingCount) * 10) / 10;
       }
       if (e.date > restMap[key].lastDate) restMap[key].lastDate = e.date;
@@ -2172,6 +2283,7 @@
       const name = String(bill.restaurantName || '').trim();
       if (!name || name === '未命名餐廳') return;
       const meta = parseBillMeta(bill);
+      const combinedRating = getBillCombinedRating(bill);
       const splits = Array.isArray(bill.splits) ? bill.splits : [];
       const mySplit = splits.find((s) => s.isSelf) || splits.find((s) => s.colleagueName === myName);
       const mySpend = mySplit ? Number(mySplit.finalAmount || 0) : 0;
@@ -2199,9 +2311,9 @@
       if (meta.district && (!rec.district || bDate >= rec.lastDate)) {
         rec.district = meta.district;
       }
-      if (meta.rating > 0) {
-        rec.ratingSum += meta.rating;
-        rec.ratingCount++;
+      if (combinedRating.count > 0) {
+        rec.ratingSum += combinedRating.sum;
+        rec.ratingCount += combinedRating.count;
         rec.avgRating = Math.round((rec.ratingSum / rec.ratingCount) * 10) / 10;
       }
       if (bDate > rec.lastDate) rec.lastDate = bDate;
@@ -2709,6 +2821,155 @@
     });
   }
 
+  // ==================== Public Colleague Rating Mode (?rate=...) ====================
+
+  function initPublicRateMode(encodedParam) {
+    document.body.classList.remove('is-locked');
+    document.body.classList.add('is-public-rate');
+
+    const decoded = decodeRateShareData(encodedParam);
+    const listEl = document.getElementById('public-rate-list');
+    const submitBtn = document.getElementById('btn-submit-public-ratings');
+    const errBox = document.getElementById('public-rate-error');
+    const successBox = document.getElementById('public-rate-success');
+
+    const showRateErr = (msg) => {
+      if (!errBox) return;
+      errBox.textContent = msg || '';
+      errBox.classList.toggle('visible', Boolean(msg));
+    };
+
+    if (!decoded || decoded.meals.length === 0) {
+      document.getElementById('public-rate-title').textContent = '評分連結無效或已過期';
+      document.getElementById('public-rate-subtitle').textContent = '請叫發追數訊息畀你嘅同事重新複製一次完整連結。';
+      submitBtn.style.display = 'none';
+      return;
+    }
+
+    document.getElementById('public-rate-title').textContent = `Hi ${decoded.colleagueName}，幫餐廳評個分！`;
+    document.getElementById('public-rate-subtitle').textContent =
+      `共 ${decoded.meals.length} 間餐廳 · 你嘅 1–5 星會計入大家嘅平均星數，幫之後抽飯堂更準！`;
+
+    const draftRatings = decoded.meals.map((m) => ({
+      ...m,
+      rating: 0,
+      comment: ''
+    }));
+
+    function renderRateCards() {
+      listEl.innerHTML = draftRatings
+        .map((m, idx) => {
+          const starsHtml = [1, 2, 3, 4, 5]
+            .map(
+              (s) =>
+                `<button class="star-btn ${s <= m.rating ? 'active' : ''}" type="button" data-rate-idx="${idx}" data-star="${s}" aria-label="${s} 星">★</button>`
+            )
+            .join('');
+          return `
+            <div class="rate-meal-item ${m.rating > 0 ? 'rated' : ''}">
+              <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+                <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <strong style="font-size:15.5px;">${escapeHtml(m.restaurantName)}</strong>
+                  ${m.district ? `<span class="district-pill">📍 ${escapeHtml(m.district)}</span>` : ''}
+                </div>
+                <a class="openrice-link" href="${escapeHtml(m.openRiceUrl)}" target="_blank" rel="noopener noreferrer">OpenRice ↗</a>
+              </div>
+              <div class="field-hint">📅 用餐日期：${escapeHtml(m.date || '最近')}</div>
+              <div class="star-rating-row">
+                ${starsHtml}
+                <span class="star-rating-caption">${RATING_CAPTIONS[m.rating] || '未評分'}</span>
+              </div>
+              <input
+                class="input"
+                type="text"
+                maxlength="120"
+                placeholder="簡短食評（選填，例如：燒鵝好脆、性價比高）"
+                value="${escapeHtml(m.comment)}"
+                data-rate-comment-idx="${idx}"
+                style="min-height:38px; font-size:13.5px;"
+              />
+            </div>
+          `;
+        })
+        .join('');
+    }
+
+    renderRateCards();
+
+    listEl.addEventListener('click', (e) => {
+      const btn = e.target.closest('.star-btn[data-rate-idx]');
+      if (!btn) return;
+      const idx = Number(btn.dataset.rateIdx);
+      const star = Number(btn.dataset.star);
+      if (isNaN(idx) || !draftRatings[idx]) return;
+      draftRatings[idx].rating = draftRatings[idx].rating === star ? 0 : star;
+      showRateErr('');
+      renderRateCards();
+    });
+
+    listEl.addEventListener('input', (e) => {
+      const idxAttr = e.target.dataset.rateCommentIdx;
+      if (idxAttr === undefined) return;
+      const idx = Number(idxAttr);
+      if (draftRatings[idx]) draftRatings[idx].comment = e.target.value;
+    });
+
+    submitBtn.addEventListener('click', async () => {
+      const toSend = draftRatings
+        .filter((m) => m.rating >= 1 && m.rating <= 5)
+        .map((m) => ({
+          billId: m.billId,
+          rating: m.rating,
+          comment: (m.comment || '').trim()
+        }));
+
+      if (toSend.length === 0) {
+        showRateErr('請至少幫一間餐廳撳 1 至 5 星再提交！');
+        return;
+      }
+
+      const origText = submitBtn.textContent;
+      submitBtn.disabled = true;
+      submitBtn.textContent = '正在提交評分到 Google Sheets…';
+      showRateErr('');
+
+      try {
+        const resp = await fetch(decoded.gasUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'submitPublicRatings',
+            colleagueName: decoded.colleagueName,
+            ratings: toSend
+          }),
+          redirect: 'follow'
+        });
+
+        if (!resp.ok) throw new Error(`HTTP 錯誤 ${resp.status}`);
+        const text = await resp.text();
+        let json;
+        try {
+          json = JSON.parse(text);
+        } catch (parseErr) {
+          throw new Error('後端未更新評分支援或部署權限有誤');
+        }
+        if (!json.ok) {
+          throw new Error(json.message || json.error || '提交失敗');
+        }
+
+        listEl.style.display = 'none';
+        submitBtn.style.display = 'none';
+        successBox.style.display = 'block';
+        document.getElementById('public-rate-success-desc').textContent =
+          `已成功記錄 ${decoded.colleagueName} 對 ${json.data?.savedCount || toSend.length} 間餐廳嘅評分，系統會自動計算大家嘅平均星數！`;
+      } catch (err) {
+        showRateErr(`提交失敗：${err.message}`);
+        submitBtn.disabled = false;
+        submitBtn.textContent = origText;
+      }
+    });
+  }
+
   function renderReport() {
     renderRandomPicker();
     const r = computeDiningReportData();
@@ -2769,7 +3030,7 @@
                   <span class="rank-badge ${rankClass}">#${idx + 1}</span>
                   <strong style="font-size:14.5px;">${escapeHtml(rest.restaurantName)}</strong>
                   ${rest.district ? `<span class="district-pill">📍 ${escapeHtml(rest.district)}</span>` : ''}
-                  ${rest.avgRating > 0 ? `<span class="rating-pill">★ ${rest.avgRating}</span>` : ''}
+                  ${rest.avgRating > 0 ? `<span class="rating-pill">★ ${rest.avgRating}${rest.ratingCount > 1 ? ` (${rest.ratingCount}人)` : ''}</span>` : ''}
                   <a class="openrice-link" href="${escapeHtml(rest.openRiceUrl)}" target="_blank" rel="noopener noreferrer">OpenRice ↗</a>
                 </div>
                 <strong class="num" style="font-size:14px; color:var(--brand-primary); flex-shrink:0;">${rest.visits} 次</strong>
@@ -2787,7 +3048,7 @@
         .join('');
     }
 
-    // 渲染食飯足跡時間軸（含逐張單、逐位食客營養統計）
+    // 渲染食飯足跡時間軸（含逐張單、逐位食客營養統計 + 多人評分明細）
     const timelineEl = document.getElementById('report-timeline-list');
     if (r.entries.length === 0) {
       timelineEl.innerHTML = `
@@ -2852,6 +3113,12 @@
           })
           .join('');
 
+        const ratersBreakdownHtml = entry.ratingCount > 0
+          ? `<div class="raters-breakdown-box">
+              ${entry.ratingEntries.map((rt) => `<span class="rater-chip">${escapeHtml(rt.rater)} ${rt.rating}★${rt.comment ? ` · ${escapeHtml(rt.comment)}` : ''}</span>`).join('')}
+            </div>`
+          : '';
+
         return `
           <article class="timeline-card">
             <div class="timeline-head" data-action="toggle-report-bill" data-bill-id="${escapeHtml(bill.id)}">
@@ -2860,7 +3127,7 @@
                   <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
                     <strong style="font-size:15px;">${escapeHtml(entry.restaurantName)}</strong>
                     ${entry.district ? `<span class="district-pill">📍 ${escapeHtml(entry.district)}</span>` : ''}
-                    ${entry.rating ? `<span class="rating-pill">★ ${entry.rating}</span>` : ''}
+                    ${entry.rating > 0 ? `<span class="rating-pill">★ ${entry.rating}${entry.ratingCount > 1 ? ` (${entry.ratingCount}人)` : ''}</span>` : ''}
                     <a class="openrice-link" href="${escapeHtml(entry.openRiceUrl)}" target="_blank" rel="noopener noreferrer" data-stop-expand="1">OpenRice ↗</a>
                   </div>
                   <div class="field-hint" style="margin-top:2px;">
@@ -2886,6 +3153,7 @@
 
             <div class="timeline-body ${isOpen ? 'open' : ''}">
               ${entry.cleanNotes ? `<div class="field-hint">備註：${escapeHtml(entry.cleanNotes)}</div>` : ''}
+              ${ratersBreakdownHtml}
               ${
                 perPersonRows
                   ? `<div>
@@ -3821,8 +4089,15 @@
   // ==================== Bootstrap ====================
 
   async function init() {
-    // 1. 若網址附帶 ?wheel=... 參數，直接進入「公開分享幸運輪盤模式」（免登入，零私人賬目資料）
+    // 1. 若網址附帶 ?rate=... 參數，直接進入「公開同事餐廳評分頁」（免登入，零私人賬目資料）
     const urlParams = new URLSearchParams(window.location.search);
+    const publicRateParam = urlParams.get('rate');
+    if (publicRateParam) {
+      initPublicRateMode(publicRateParam);
+      return;
+    }
+
+    // 2. 若網址附帶 ?wheel=... 參數，直接進入「公開分享幸運輪盤模式」（免登入，零私人賬目資料）
     const sharedWheelParam = urlParams.get('wheel');
     if (sharedWheelParam) {
       initSharedWheelMode(sharedWheelParam);

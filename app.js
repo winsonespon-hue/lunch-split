@@ -976,6 +976,7 @@
 
   function encodeRateShareData(colleagueName, meals) {
     const gasUrl = (state.settings.gasUrl || '').trim();
+    const gasMatch = gasUrl.match(/^https:\/\/script\.google\.com\/macros\/s\/([^/]+)\/exec$/);
     const seenBill = new Set();
     const compactMeals = [];
     meals.forEach((m) => {
@@ -991,7 +992,7 @@
       ]);
     });
     const payload = {
-      u: gasUrl,
+      ...(gasMatch ? { s: gasMatch[1] } : { u: gasUrl }),
       c: String(colleagueName || '').trim(),
       m: compactMeals.slice(0, 20)
     };
@@ -1009,7 +1010,10 @@
       const bytes = new Uint8Array(bin.length);
       for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
       const obj = JSON.parse(new TextDecoder().decode(bytes));
-      if (!obj || !obj.u || !obj.c || !Array.isArray(obj.m)) return null;
+      const gasUrl = obj && obj.s
+        ? `https://script.google.com/macros/s/${obj.s}/exec`
+        : String((obj && obj.u) || '');
+      if (!obj || !gasUrl || !obj.c || !Array.isArray(obj.m)) return null;
       const meals = obj.m
         .filter((row) => Array.isArray(row) && row[0] && row[1])
         .map((row) => ({
@@ -1019,7 +1023,7 @@
           district: String(row[3] || ''),
           openRiceUrl: buildOpenRiceUrl(String(row[1]))
         }));
-      return { gasUrl: String(obj.u), colleagueName: String(obj.c), meals };
+      return { gasUrl, colleagueName: String(obj.c), meals };
     } catch (e) {
       return null;
     }
@@ -3378,7 +3382,8 @@
 
     document.getElementById('wa-modal-title').textContent = `追數訊息：${colleagueName}`;
     document.getElementById('wa-message-preview').textContent = msg;
-    document.getElementById('btn-wa-open').href = `https://wa.me/?text=${encodeURIComponent(msg)}`;
+    const waOpenEl = document.getElementById('btn-wa-open');
+    waOpenEl.href = `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
     document.getElementById('wa-modal').classList.add('open');
 
     // 打開同時自動幫用戶複製一次，減少多餘步驟
@@ -4121,22 +4126,48 @@
     }
 
     if (state.settings.rememberDevice && isCloudConfigured()) {
-      // 私人裝置自動靜默向後端核對通行碼，核對成功先會解鎖畫面
+      // 私人裝置先即刻以本機快取解鎖（避免由 WhatsApp 切換返嚟時因短暫網絡喚醒失敗而報錯或被登出）
+      unlockAppUi();
       try {
         await gasPost('ping');
-        unlockAppUi();
-        syncPullFromCloud(true);
-        return;
+        await syncPullFromCloud(true);
       } catch (err) {
-        lockApp(false, err.message || '通行碼已失效，請重新輸入登入');
-        return;
+        if (err && (err.code === 'UNAUTHORIZED' || err.code === 'LOCKED_OUT')) {
+          lockApp(false, err.message || '通行碼已失效，請重新輸入登入');
+        } else {
+          // 網絡短暫中斷（例如剛從 WhatsApp 返回）：保持解鎖並於 1.5 秒後靜默重試同步
+          setSyncIndicator('syncing', '重新連線中…');
+          setTimeout(() => {
+            if (state.isUnlocked && isCloudConfigured()) {
+              syncPullFromCloud(true);
+            }
+          }, 1500);
+        }
       }
+      return;
     }
 
     // 預設鎖定畫面，必須先通過通行碼驗證先可以進入
     document.body.classList.add('is-locked');
     renderLockScreen();
   }
+
+  // 從 WhatsApp 或其他 App 返回本頁時，確保介面乾淨且於需要時自動靜默重新同步
+  document.getElementById('btn-wa-open')?.addEventListener('click', () => {
+    setTimeout(() => closeModals(), 150);
+  });
+
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted && state.isUnlocked && isCloudConfigured()) {
+      syncPullFromCloud(true);
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.isUnlocked && state.syncStatus === 'err' && isCloudConfigured()) {
+      setTimeout(() => syncPullFromCloud(true), 600);
+    }
+  });
 
   init();
 })();

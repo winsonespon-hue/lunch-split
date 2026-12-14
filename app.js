@@ -172,27 +172,46 @@
     const rawNotes = String((bill && bill.notes) || '');
     const distMatch = rawNotes.match(/\[地區:([^\]]+)\]/);
     const rateMatch = rawNotes.match(/\[評分:([1-5])\]/);
+    const epayMatch = rawNotes.match(/\[電子支付:(可|否)\]/);
     const district = String((bill && bill.district) || (distMatch ? distMatch[1] : '')).trim();
     const rawRate = Number((bill && bill.rating) || (rateMatch ? rateMatch[1] : 0));
     const rating = rawRate >= 1 && rawRate <= 5 ? Math.round(rawRate) : 0;
+    const rawEpay = (bill && bill.epay) || (epayMatch ? (epayMatch[1] === '可' ? 'yes' : 'no') : '');
+    const epay = rawEpay === 'yes' || rawEpay === 'no' ? rawEpay : '';
     const cleanNotes = rawNotes
       .replace(/\s*\[地區:[^\]]+\]/g, '')
       .replace(/\s*\[評分:[1-5]\]/g, '')
+      .replace(/\s*\[電子支付:(可|否)\]/g, '')
       .trim();
-    return { district, rating, cleanNotes };
+    return { district, rating, epay, cleanNotes };
   }
 
-  function composeBillNotes(cleanNotes, district, rating) {
+  function composeBillNotes(cleanNotes, district, rating, epay) {
     const base = String(cleanNotes || '')
       .replace(/\s*\[地區:[^\]]+\]/g, '')
       .replace(/\s*\[評分:[1-5]\]/g, '')
+      .replace(/\s*\[電子支付:(可|否)\]/g, '')
       .trim();
     const tags = [];
     const dist = String(district || '').trim();
     const rate = Number(rating) || 0;
     if (dist) tags.push(`[地區:${dist}]`);
     if (rate >= 1 && rate <= 5) tags.push(`[評分:${Math.round(rate)}]`);
+    if (epay === 'yes') tags.push('[電子支付:可]');
+    else if (epay === 'no') tags.push('[電子支付:否]');
     return [base, tags.join('')].filter(Boolean).join(' ');
+  }
+
+  function renderEpayBadge(epay) {
+    if (epay === 'yes') return '<span class="epay-pill epay-yes">💳 電子支付</span>';
+    if (epay === 'no') return '<span class="epay-pill epay-no">💵 只收現金</span>';
+    return '';
+  }
+
+  function formatEpayLabel(epay) {
+    if (epay === 'yes') return '接受電子支付';
+    if (epay === 'no') return '只收現金';
+    return '';
   }
 
   function formatStarsDisplay(rating) {
@@ -242,6 +261,7 @@
       restaurantName: '',
       district: '',
       rating: 0,
+      epay: '',
       date: today,
       notes: '',
       serviceChargeRate: 10,
@@ -474,6 +494,7 @@
       '{',
       '  "restaurantName": "餐廳名稱（若睇唔清請留空字串）",',
       '  "district": "餐廳所在香港地區（例如：觀塘、中環、尖沙咀、銅鑼灣，可從收據地址推斷；睇唔出留空字串）",',
+      '  "epay": "若收據印有 Visa/Master/Octopus/PayMe/Alipay/FPS 等電子支付填 yes，若寫明只收現金填 no，睇唔出留空字串",',
       '  "date": "YYYY-MM-DD（若無日期請留空字串）",',
       '  "items": [',
       '    { "name": "食物或飲品名稱", "qty": 1, "unitPrice": 58 }',
@@ -734,6 +755,7 @@
     if (!ocr || typeof ocr !== 'object') return;
     if (ocr.restaurantName) state.draft.restaurantName = String(ocr.restaurantName).trim();
     if (ocr.district) state.draft.district = String(ocr.district).trim();
+    if (ocr.epay === 'yes' || ocr.epay === 'no') state.draft.epay = ocr.epay;
     if (ocr.date && /^\d{4}-\d{2}-\d{2}$/.test(String(ocr.date))) {
       state.draft.date = String(ocr.date);
     }
@@ -1137,6 +1159,7 @@
       restaurantName: d.restaurantName.trim() || '未命名餐廳',
       district: (d.district || '').trim(),
       rating: Number(d.rating) || 0,
+      epay: d.epay || '',
       subtotal: summary.subtotal,
       serviceChargeRate: summary.serviceChargeRate,
       serviceChargeAmount: summary.serviceChargeAmount,
@@ -1147,7 +1170,7 @@
       payerName: state.settings.myName || '我',
       receiptUrl: d.existingReceiptUrl || '',
       receiptFileId: d.existingReceiptFileId || '',
-      notes: composeBillNotes(d.notes, d.district, d.rating),
+      notes: composeBillNotes(d.notes, d.district, d.rating, d.epay),
       createdAt: d.isEditing ? (state.bills.find((b) => b.id === billId)?.createdAt || nowIso) : nowIso,
       updatedAt: nowIso,
       items: nonEmptyItems.map((it) => ({
@@ -1298,6 +1321,7 @@
       restaurantName: bill.restaurantName || '',
       district: meta.district,
       rating: meta.rating,
+      epay: meta.epay,
       date: bill.date || getTodayString(),
       notes: meta.cleanNotes,
       serviceChargeRate: Number(bill.serviceChargeRate || 0),
@@ -1607,6 +1631,7 @@
     document.getElementById('bill-date').value = d.date;
     document.getElementById('bill-notes').value = d.notes;
     renderStarRatingControl(d.rating || 0);
+    renderEpayControl(d.epay || '');
     document.getElementById('input-sc-rate').value = d.serviceChargeRate;
     document.getElementById('select-discount-type').value = d.discountType;
     document.getElementById('input-discount-val').value = d.discountValue;
@@ -1753,6 +1778,13 @@
     if (cap) cap.textContent = RATING_CAPTIONS[r] || '未評分';
   }
 
+  function renderEpayControl(epay) {
+    const val = epay === 'yes' || epay === 'no' ? epay : '';
+    document.querySelectorAll('#bill-epay-group [data-epay]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.epay === val);
+    });
+  }
+
   /**
    * 逐張單、逐位食客精準計算個人卡路里（kcal）與蛋白質（g）
    */
@@ -1879,9 +1911,10 @@
       const meta = parseBillMeta(b);
       const inRest = (b.restaurantName || '').toLowerCase().includes(q);
       const inDist = (meta.district || '').toLowerCase().includes(q);
+      const inEpay = formatEpayLabel(meta.epay).toLowerCase().includes(q);
       const inDate = (b.date || '').toLowerCase().includes(q);
       const inDiners = (b.splits || []).some((s) => (s.colleagueName || '').toLowerCase().includes(q));
-      return inRest || inDist || inDate || inDiners;
+      return inRest || inDist || inEpay || inDate || inDiners;
     });
 
     const container = document.getElementById('history-list-container');
@@ -1956,6 +1989,7 @@
                   <span>${escapeHtml(bill.restaurantName)}</span>
                   ${meta.district ? `<span class="district-pill">📍 ${escapeHtml(meta.district)}</span>` : ''}
                   ${combinedRating.avg > 0 ? `<span class="rating-pill">★ ${combinedRating.avg}${combinedRating.count > 1 ? ` (${combinedRating.count}人)` : ''}</span>` : ''}
+                  ${renderEpayBadge(meta.epay)}
                   <a class="openrice-link" href="${escapeHtml(buildOpenRiceUrl(bill.restaurantName))}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()">OpenRice ↗</a>
                 </div>
                 <div class="bill-date-row">
@@ -2173,6 +2207,7 @@
         date: bDate,
         restaurantName: (bill.restaurantName || '未命名餐廳').trim(),
         district: meta.district,
+        epay: meta.epay,
         rating: combinedRating.avg,
         ratingCount: combinedRating.count,
         ratingSum: combinedRating.sum,
@@ -2211,7 +2246,7 @@
     const avgKcalPct = rda.kcal > 0 ? Math.round((avgKcal / rda.kcal) * 100) : 0;
     const avgProteinPct = rda.protein > 0 ? Math.round((avgProtein / rda.protein) * 100) : 0;
 
-    // 常去餐廳排行統計（含地區與所有有評分者嘅真實平均星級）
+    // 常去餐廳排行統計（含地區、電子支付與所有有評分者嘅真實平均星級）
     const restMap = {};
     entries.forEach((e) => {
       const key = e.restaurantName;
@@ -2219,6 +2254,7 @@
         restMap[key] = {
           restaurantName: key,
           district: e.district || '',
+          epay: e.epay || '',
           ratingSum: 0,
           ratingCount: 0,
           avgRating: 0,
@@ -2234,6 +2270,9 @@
       restMap[key].totalSpend = round2(restMap[key].totalSpend + e.totalAmount);
       if (e.district && (!restMap[key].district || e.date >= restMap[key].lastDate)) {
         restMap[key].district = e.district;
+      }
+      if (e.epay && (!restMap[key].epay || e.date >= restMap[key].lastDate)) {
+        restMap[key].epay = e.epay;
       }
       if (e.ratingCount > 0) {
         restMap[key].ratingSum += e.ratingSum;
@@ -2297,6 +2336,7 @@
         map[name] = {
           restaurantName: name,
           district: meta.district || '',
+          epay: meta.epay || '',
           ratingSum: 0,
           ratingCount: 0,
           avgRating: 0,
@@ -2315,6 +2355,9 @@
       if (meta.district && (!rec.district || bDate >= rec.lastDate)) {
         rec.district = meta.district;
       }
+      if (meta.epay && (!rec.epay || bDate >= rec.lastDate)) {
+        rec.epay = meta.epay;
+      }
       if (combinedRating.count > 0) {
         rec.ratingSum += combinedRating.sum;
         rec.ratingCount += combinedRating.count;
@@ -2330,6 +2373,7 @@
     const catalog = getAllRestaurantsCatalog();
     const selDist = document.getElementById('picker-district')?.value || 'all';
     const minRating = Number(document.getElementById('picker-min-rating')?.value || 0);
+    const selEpay = document.getElementById('picker-epay')?.value || 'all';
 
     return catalog.filter((r) => {
       if (selDist === '__untagged__') {
@@ -2338,6 +2382,8 @@
         if (r.district !== selDist) return false;
       }
       if (minRating > 0 && r.avgRating < minRating) return false;
+      if (selEpay === 'yes' && r.epay !== 'yes') return false;
+      if (selEpay === 'no' && r.epay !== 'no') return false;
       return true;
     });
   }
@@ -2608,7 +2654,8 @@
         String(x.restaurantName || '').trim(),
         String(x.district || '').trim(),
         Number(x.avgRating || 0),
-        Number(x.avgMySpend || 0)
+        Number(x.avgMySpend || 0),
+        x.epay === 'yes' ? 'y' : x.epay === 'no' ? 'n' : ''
       ])
     };
     const jsonStr = JSON.stringify(compact);
@@ -2635,6 +2682,7 @@
           district: String(row[1] || '').trim(),
           avgRating: Number(row[2] || 0),
           avgMySpend: Number(row[3] || 0),
+          epay: row[4] === 'y' ? 'yes' : row[4] === 'n' ? 'no' : '',
           visits: 0,
           openRiceUrl: buildOpenRiceUrl(String(row[0]).trim())
         }));
@@ -2647,9 +2695,12 @@
   function buildShareableWheelUrl(candidates) {
     const selDist = document.getElementById('picker-district')?.value || 'all';
     const minRating = Number(document.getElementById('picker-min-rating')?.value || 0);
+    const selEpay = document.getElementById('picker-epay')?.value || 'all';
     const parts = [];
     if (selDist && selDist !== 'all' && selDist !== '__untagged__') parts.push(selDist);
     if (minRating > 0) parts.push(`${minRating}星以上`);
+    if (selEpay === 'yes') parts.push('電子支付');
+    else if (selEpay === 'no') parts.push('現金');
     const label = parts.length > 0 ? `${parts.join('・')}飯堂輪盤` : '同事食飯幸運輪盤';
 
     const token = encodeWheelShareData(candidates, label);
@@ -2677,6 +2728,7 @@
       <div class="picker-winner-meta">
         ${rest.district ? `<span class="district-pill">📍 ${escapeHtml(rest.district)}</span>` : ''}
         ${rest.avgRating > 0 ? `<span class="rating-pill">${formatStarsDisplay(rest.avgRating)} ${rest.avgRating}★</span>` : ''}
+        ${renderEpayBadge(rest.epay)}
         ${rest.visits > 0 ? `<span class="meta-pill num">去過 ${rest.visits} 次</span>` : ''}
         ${rest.avgMySpend > 0 ? `<span class="meta-pill num">人均約 ${formatMoney(rest.avgMySpend)}</span>` : ''}
       </div>
@@ -3035,6 +3087,7 @@
                   <strong style="font-size:14.5px;">${escapeHtml(rest.restaurantName)}</strong>
                   ${rest.district ? `<span class="district-pill">📍 ${escapeHtml(rest.district)}</span>` : ''}
                   ${rest.avgRating > 0 ? `<span class="rating-pill">★ ${rest.avgRating}${rest.ratingCount > 1 ? ` (${rest.ratingCount}人)` : ''}</span>` : ''}
+                  ${renderEpayBadge(rest.epay)}
                   <a class="openrice-link" href="${escapeHtml(rest.openRiceUrl)}" target="_blank" rel="noopener noreferrer">OpenRice ↗</a>
                 </div>
                 <strong class="num" style="font-size:14px; color:var(--brand-primary); flex-shrink:0;">${rest.visits} 次</strong>
@@ -3132,6 +3185,7 @@
                     <strong style="font-size:15px;">${escapeHtml(entry.restaurantName)}</strong>
                     ${entry.district ? `<span class="district-pill">📍 ${escapeHtml(entry.district)}</span>` : ''}
                     ${entry.rating > 0 ? `<span class="rating-pill">★ ${entry.rating}${entry.ratingCount > 1 ? ` (${entry.ratingCount}人)` : ''}</span>` : ''}
+                    ${renderEpayBadge(entry.epay)}
                     <a class="openrice-link" href="${escapeHtml(entry.openRiceUrl)}" target="_blank" rel="noopener noreferrer" data-stop-expand="1">OpenRice ↗</a>
                   </div>
                   <div class="field-hint" style="margin-top:2px;">
@@ -3205,7 +3259,8 @@
       r.topRestaurants.forEach((rest, idx) => {
         const distTag = rest.district ? ` [${rest.district}]` : '';
         const starTag = rest.avgRating > 0 ? ` ★${rest.avgRating}` : '';
-        lines.push(`${idx + 1}. ${rest.restaurantName}${distTag}${starTag} — ${rest.visits} 次｜我花費 ${formatMoney(rest.mySpend)}（全單 ${formatMoney(rest.totalSpend)}）`);
+        const epayTag = rest.epay ? ` [${formatEpayLabel(rest.epay)}]` : '';
+        lines.push(`${idx + 1}. ${rest.restaurantName}${distTag}${starTag}${epayTag} — ${rest.visits} 次｜我花費 ${formatMoney(rest.mySpend)}（全單 ${formatMoney(rest.totalSpend)}）`);
       });
       lines.push(``);
     }
@@ -3215,11 +3270,12 @@
       r.entries.forEach((e) => {
         const distTag = e.district ? ` [${e.district}]` : '';
         const starTag = e.rating ? ` ★${e.rating}` : '';
+        const epayTag = e.epay ? ` [${formatEpayLabel(e.epay)}]` : '';
         const comp = e.companions.length > 0 ? `同枱：${e.companions.join('、')}` : '自己食';
         const dishes = e.myItems.length > 0
           ? e.myItems.map((it) => `${it.name}${it.shareCount > 1 ? `(${it.shareCount}人Share)` : ''}`).join('、')
           : '無個人項目';
-        lines.push(`• ${e.date}｜${e.restaurantName}${distTag}${starTag}（${comp}）`);
+        lines.push(`• ${e.date}｜${e.restaurantName}${distTag}${starTag}${epayTag}（${comp}）`);
         lines.push(`  我食咗：${dishes}`);
         lines.push(`  個人花費：${formatMoney(e.mySpend)}（全單 ${formatMoney(e.totalAmount)}）｜約 ${e.myKcal} kcal / 蛋白質 ${e.myProtein}g`);
       });
@@ -3240,6 +3296,7 @@
       '餐廳名稱',
       '地區',
       '評分(1-5星)',
+      '可否電子支付',
       '同枱同事',
       '我點的食物',
       '全單金額(HKD)',
@@ -3260,6 +3317,7 @@
         e.restaurantName,
         e.district || '',
         e.rating || '',
+        formatEpayLabel(e.epay),
         e.companions.join('、'),
         dishes,
         e.totalAmount,
@@ -3515,6 +3573,12 @@
       const clicked = Number(btn.dataset.star) || 0;
       state.draft.rating = state.draft.rating === clicked ? 0 : clicked;
       renderStarRatingControl(state.draft.rating);
+    });
+    document.getElementById('bill-epay-group').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-epay]');
+      if (!btn) return;
+      state.draft.epay = btn.dataset.epay || '';
+      renderEpayControl(state.draft.epay);
     });
     document.getElementById('bill-date').addEventListener('change', (e) => {
       state.draft.date = e.target.value;
@@ -3797,7 +3861,7 @@
     });
 
     // Random Restaurant Picker Controls
-    ['picker-district', 'picker-min-rating'].forEach((id) => {
+    ['picker-district', 'picker-min-rating', 'picker-epay'].forEach((id) => {
       document.getElementById(id)?.addEventListener('change', () => {
         const candidates = getFilteredPickerCandidates();
         const countEl = document.getElementById('picker-candidate-count');

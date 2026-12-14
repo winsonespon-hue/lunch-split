@@ -2615,6 +2615,42 @@ body.is-public-rate .public-rate-screen {
   font-weight: 700;
 }
 
+/* ==================== E-Payment Badges & 3-Col Picker ==================== */
+
+.epay-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.epay-pill.epay-yes {
+  background: #e0f2fe;
+  border: 1px solid #bae6fd;
+  color: #0369a1;
+}
+
+.epay-pill.epay-no {
+  background: #fee2e2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+}
+
+.picker-filters.three-col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 680px) {
+  .picker-filters.three-col {
+    grid-template-columns: 1fr;
+  }
+}
+
+
 
 
 

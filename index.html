@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=20261210" />
+  <link rel="stylesheet" href="./styles.css?v=20261214" />
 </head>
 <body class="is-locked">
   <!-- ==================== Public Shared Roulette Wheel Screen (?wheel=...) ==================== -->
@@ -379,6 +379,15 @@
                 </div>
               </div>
 
+              <div class="field" style="margin-top:12px;">
+                <label>餐廳可否電子支付？（八達通 / PayMe / 信用卡 / FPS / Alipay）</label>
+                <div id="bill-epay-group" class="segmented" role="radiogroup" aria-label="餐廳可否電子支付" style="width:fit-content; max-width:100%; flex-wrap:wrap;">
+                  <button class="seg-btn active" type="button" data-epay="">未標記</button>
+                  <button class="seg-btn" type="button" data-epay="yes">💳 接受電子支付</button>
+                  <button class="seg-btn" type="button" data-epay="no">💵 只收現金</button>
+                </div>
+              </div>
+
               <div class="field" style="margin-top:14px;">
                 <div style="display:flex; align-items:center; justify-content:space-between; gap:8px;">
                   <label>今餐有邊個食？（撳掣快選）</label>
@@ -513,9 +522,9 @@
             <h3 class="section-title">🎲 今日唔知食乜好？隨機幫你揀餐廳</h3>
             <span id="picker-candidate-count" class="field-hint" style="font-weight:700;">符合條件：0 間</span>
           </div>
-          <p class="field-hint" style="margin:0;">從你食過嘅餐廳資料庫入面，按「地區」同「最低評分」隨機抽一間好食飯堂！</p>
+          <p class="field-hint" style="margin:0;">從你食過嘅餐廳資料庫入面，按「地區」、「最低評分」同「可否電子支付」隨機抽一間好食飯堂！</p>
 
-          <div class="picker-filters">
+          <div class="picker-filters three-col">
             <div class="field">
               <label for="picker-district">揀地區</label>
               <select id="picker-district" class="select">
@@ -529,6 +538,14 @@
                 <option value="3">★★★ 3 星或以上</option>
                 <option value="4" selected>★★★★ 4 星或以上</option>
                 <option value="5">★★★★★ 只抽 5 星愛店</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="picker-epay">付款方式</label>
+              <select id="picker-epay" class="select">
+                <option value="all">不限付款方式</option>
+                <option value="yes">💳 接受電子支付</option>
+                <option value="no">💵 只收現金</option>
               </select>
             </div>
           </div>
@@ -870,7 +887,7 @@
   <!-- ==================== Toast Notification ==================== -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="./config.js?v=20261210"></script>
-  <script src="./app.js?v=20261210"></script>
+  <script src="./config.js?v=20261214"></script>
+  <script src="./app.js?v=20261214"></script>
 </body>
 </html>

@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=20261216" />
+  <link rel="stylesheet" href="./styles.css?v=20261217" />
 </head>
 <body class="is-locked">
   <!-- ==================== Public Shared Roulette Wheel Screen (?wheel=...) ==================== -->
@@ -789,6 +789,24 @@
             </p>
           </div>
 
+          <!-- Admin-Only Security Audit Log -->
+          <div id="admin-audit-card" class="card" style="display:none; grid-column: 1 / -1;">
+            <div class="section-heading" style="flex-wrap:wrap; gap:8px;">
+              <h3 class="section-title">🛡️ 管理員・安全稽核日誌（AuditLog）</h3>
+              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <select id="admin-audit-filter" class="select" style="min-height:34px; padding:4px 10px; font-size:12.5px; width:auto;">
+                  <option value="all">全部紀錄（最新 80 筆）</option>
+                  <option value="alerts">⚠️ 只看異常／失敗警示</option>
+                </select>
+                <button id="btn-admin-refresh-audit" class="btn btn-sm btn-secondary" type="button">重新整理</button>
+              </div>
+            </div>
+            <p class="field-hint" style="margin-top:-6px; margin-bottom:12px;">
+              即時顯示登入成功／失敗、鎖定、開戶／停用／重設密碼、新增／刪除賬單及公開評分紀錄（完整歷史保存於 Google Sheet <code>AuditLog</code> 分頁）。
+            </p>
+            <div id="admin-audit-list" class="audit-log-list"></div>
+          </div>
+
           <!-- AI Vision OCR Settings (OpenRouter / Gemini / Custom) -->
           <div class="card">
             <div class="section-heading">
@@ -964,7 +982,7 @@
   <!-- ==================== Toast Notification ==================== -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="./config.js?v=20261216"></script>
-  <script src="./app.js?v=20261216"></script>
+  <script src="./config.js?v=20261217"></script>
+  <script src="./app.js?v=20261217"></script>
 </body>
 </html>

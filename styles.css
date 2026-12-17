@@ -2783,3 +2783,81 @@ body.is-public-rate .public-rate-screen {
   font-size: 11.5px;
   font-weight: 700;
 }
+
+.audit-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 420px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.audit-log-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+}
+
+.audit-log-item.is-alert {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.audit-log-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.audit-log-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.audit-log-time {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-log-detail {
+  color: var(--ink-secondary);
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.audit-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.audit-status-pill.ok {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.audit-status-pill.warn {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.audit-status-pill.danger {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+

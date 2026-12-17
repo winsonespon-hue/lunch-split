@@ -46,6 +46,8 @@
     currentUser: initialSettings.currentUser || null,
     adminUsers: [],
     adminUsersLoaded: false,
+    adminAuditLogs: [],
+    adminAuditLogsLoaded: false,
     colleagues: loadColleagues(),
     bills: loadBills(),
     sharedRestaurants: loadSharedRestaurants(),
@@ -3695,12 +3697,20 @@
       }
     }
 
+    const isAdmin = Boolean(user && user.role === 'admin');
     const adminCard = document.getElementById('admin-users-card');
     if (adminCard) {
-      const isAdmin = Boolean(user && user.role === 'admin');
       adminCard.style.display = isAdmin ? 'block' : 'none';
       if (isAdmin) {
         renderAdminUsersList();
+      }
+    }
+
+    const auditCard = document.getElementById('admin-audit-card');
+    if (auditCard) {
+      auditCard.style.display = isAdmin ? 'block' : 'none';
+      if (isAdmin) {
+        renderAdminAuditLogs();
       }
     }
 
@@ -3730,6 +3740,78 @@
     }
   }
 
+  function formatAuditTimestamp(isoStr) {
+    if (!isoStr) return '—';
+    const d = new Date(isoStr);
+    if (isNaN(d.getTime())) return String(isoStr).slice(0, 19);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+
+  function renderAdminAuditLogs() {
+    const listEl = document.getElementById('admin-audit-list');
+    if (!listEl) return;
+    if (!state.adminAuditLogsLoaded) {
+      listEl.innerHTML = '<div class="field-hint">正在載入安全稽核日誌…</div>';
+      return;
+    }
+    if (!Array.isArray(state.adminAuditLogs) || state.adminAuditLogs.length === 0) {
+      listEl.innerHTML = '<div class="field-hint">暫無符合條件嘅稽核日誌紀錄。</div>';
+      return;
+    }
+
+    const actionLabels = {
+      login: '登入',
+      logout: '登出',
+      changePassword: '改密碼',
+      adminCreateUser: '建立帳號',
+      adminUpdateUser: '修改帳號',
+      saveBill: '儲存賬單',
+      deleteBill: '刪除賬單',
+      submitPublicRatings: '公開評分'
+    };
+
+    listEl.innerHTML = state.adminAuditLogs
+      .map((log) => {
+        const st = String(log.status || '').toUpperCase();
+        const isOk = st === 'SUCCESS';
+        const isDanger = st === 'LOCKED_OUT' || st === 'FORBIDDEN' || st === 'ACCOUNT_DISABLED';
+        const pillCls = isOk ? 'ok' : (isDanger ? 'danger' : 'warn');
+        const actLabel = actionLabels[log.action] || log.action || '操作';
+        return `
+          <div class="audit-log-item ${isOk ? '' : 'is-alert'}">
+            <div class="audit-log-top">
+              <div class="audit-log-left">
+                <span class="audit-status-pill ${pillCls}">${escapeHtml(st || 'INFO')}</span>
+                <strong>${escapeHtml(actLabel)}</strong>
+                <code style="font-size:11.5px; color:var(--ink-secondary);">${escapeHtml(log.actor || '—')}</code>
+              </div>
+              <span class="audit-log-time">${escapeHtml(formatAuditTimestamp(log.timestamp))}</span>
+            </div>
+            <div class="audit-log-detail">${escapeHtml(log.detail || '—')}</div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  async function loadAdminAuditLogs(silent = true) {
+    if (!state.currentUser || state.currentUser.role !== 'admin' || !isCloudConfigured()) return;
+    const filter = document.getElementById('admin-audit-filter')?.value || 'all';
+    try {
+      const res = await gasPost('adminListAuditLogs', { limit: 80, filter });
+      state.adminAuditLogs = Array.isArray(res.data?.logs) ? res.data.logs : [];
+      state.adminAuditLogsLoaded = true;
+      renderAdminAuditLogs();
+      if (!silent) showToast(`已載入最新 ${state.adminAuditLogs.length} 筆稽核日誌`);
+    } catch (err) {
+      state.adminAuditLogsLoaded = true;
+      const listEl = document.getElementById('admin-audit-list');
+      if (listEl) listEl.innerHTML = `<div class="field-hint" style="color:var(--danger);">無法載入稽核日誌：${escapeHtml(err.message)}（請確認已部署新版 Code.gs）</div>`;
+      if (!silent) showToast(`載入稽核日誌失敗：${err.message}`, 3600);
+    }
+  }
+
   // ==================== Navigation & Modals ====================
 
   function switchView(viewName) {
@@ -3740,8 +3822,9 @@
     document.querySelectorAll('[data-view]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === viewName);
     });
-    if (viewName === 'settings' && state.currentUser?.role === 'admin' && !state.adminUsersLoaded) {
-      loadAdminUsers(true);
+    if (viewName === 'settings' && state.currentUser?.role === 'admin') {
+      if (!state.adminUsersLoaded) loadAdminUsers(true);
+      if (!state.adminAuditLogsLoaded) loadAdminAuditLogs(true);
     }
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
@@ -4116,6 +4199,8 @@
 
     document.getElementById('btn-change-password')?.addEventListener('click', handleChangePassword);
     document.getElementById('btn-admin-refresh-users')?.addEventListener('click', () => loadAdminUsers(false));
+    document.getElementById('btn-admin-refresh-audit')?.addEventListener('click', () => loadAdminAuditLogs(false));
+    document.getElementById('admin-audit-filter')?.addEventListener('change', () => loadAdminAuditLogs(true));
     document.getElementById('btn-admin-create-user')?.addEventListener('click', handleAdminCreateUser);
     document.getElementById('admin-users-list')?.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-admin-action]');
@@ -4436,6 +4521,8 @@
     state.currentUser = null;
     state.adminUsers = [];
     state.adminUsersLoaded = false;
+    state.adminAuditLogs = [];
+    state.adminAuditLogsLoaded = false;
     state.expandedDebtPeople.clear();
     state.expandedHistoryBills.clear();
     state.expandedReportBills.clear();
@@ -4531,6 +4618,8 @@
       state.currentUser = loginData.user;
       state.adminUsers = [];
       state.adminUsersLoaded = false;
+      state.adminAuditLogs = [];
+      state.adminAuditLogsLoaded = false;
       state.draft = createEmptyDraft(state.settings.myName);
 
       saveSettingsLocal();

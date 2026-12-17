@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=20261214" />
+  <link rel="stylesheet" href="./styles.css?v=20261216" />
 </head>
 <body class="is-locked">
   <!-- ==================== Public Shared Roulette Wheel Screen (?wheel=...) ==================== -->
@@ -95,12 +95,12 @@
   </section>
 
   <!-- ==================== Auth Lock Screen ==================== -->
-  <section id="auth-lock-screen" class="auth-lock-screen" aria-label="登入驗證畫面">
+  <section id="auth-lock-screen" class="auth-lock-screen" aria-label="帳號登入畫面">
     <div class="auth-card">
       <div class="auth-header">
         <div class="auth-brand-icon" aria-hidden="true">數</div>
-        <h2 class="auth-title">飯腳數簿・私人登入</h2>
-        <p class="auth-sub">請輸入通行碼，透過 Google Apps Script 驗證後解鎖數簿</p>
+        <h2 class="auth-title">飯腳數簿・帳號登入</h2>
+        <p class="auth-sub">輸入你嘅帳號同密碼，進入你專屬嘅獨立記賬數簿</p>
       </div>
 
       <div id="lock-error-box" class="auth-error" role="alert"></div>
@@ -117,26 +117,31 @@
         </div>
 
         <div class="field">
-          <label for="lock-passcode">私人通行碼（Passcode）</label>
-          <input id="lock-passcode" class="input" type="password" placeholder="請輸入通行碼" autocomplete="current-password" />
+          <label for="lock-username">帳號名稱（Username）</label>
+          <input id="lock-username" class="input" type="text" placeholder="例如：admin 或你嘅英文名" autocomplete="username" autocapitalize="none" spellcheck="false" />
+        </div>
+
+        <div class="field">
+          <label for="lock-passcode">登入密碼（Password）</label>
+          <input id="lock-passcode" class="input" type="password" placeholder="請輸入密碼" autocomplete="current-password" />
         </div>
 
         <label class="auth-remember-row">
           <input id="lock-remember-device" type="checkbox" />
           <span>
-            <strong>記住呢部私人裝置（下次免重輸密碼）</strong><br />
-            <span style="font-size:11.5px; color:var(--ink-muted);">公用或公司電腦請勿勾選；關閉分頁即自動登出並清除密碼。</span>
+            <strong>記住呢部私人裝置（30 日內免重輸密碼）</strong><br />
+            <span style="font-size:11.5px; color:var(--ink-muted);">本機只會儲存臨時登入憑證，唔會儲存明文密碼；公用電腦請勿勾選。</span>
           </span>
         </label>
 
         <button id="btn-unlock-app" class="btn btn-lg btn-primary btn-block" type="submit">
-          驗證並解鎖進入
+          登入我嘅數簿
         </button>
       </form>
 
       <p class="auth-footer-note">
-        後端設有防暴力破解保護（連續輸錯 5 次鎖定 15 分鐘）。<br />
-        未通過驗證前不會載入或顯示任何賬目資料。
+        本系統不設公開註冊，新帳號請聯絡管理員建立。<br />
+        密碼於後端加密儲存；連續輸錯 5 次鎖定 15 分鐘。
       </p>
     </div>
   </section>
@@ -148,7 +153,7 @@
         <div class="brand-icon" aria-hidden="true">數</div>
         <div>
           <span class="brand-title">飯腳數簿</span>
-          <span class="brand-sub">同事食飯分賬・追數</span>
+          <span id="mobile-account-sub" class="brand-sub">同事食飯分賬・追數</span>
         </div>
       </div>
       <div class="topbar-right-actions">
@@ -156,7 +161,7 @@
           <span class="sync-dot" aria-hidden="true"></span>
           <span id="mobile-sync-label">本機模式</span>
         </button>
-        <button id="mobile-lock-btn" class="lock-pill-btn" type="button" title="立即鎖定畫面" aria-label="鎖定畫面">🔒</button>
+        <button id="mobile-lock-btn" class="lock-pill-btn" type="button" title="登出 / 切換帳號" aria-label="登出 / 切換帳號">🔒</button>
       </div>
     </header>
 
@@ -195,12 +200,15 @@
       </nav>
 
       <div class="sidebar-footer">
+        <div id="desktop-account-badge" class="account-badge" style="justify-content:center; width:100%;">
+          <span>👤 未登入</span>
+        </div>
         <button id="desktop-sync-btn" class="sync-pill" type="button" style="width:100%; justify-content:center;">
           <span class="sync-dot" aria-hidden="true"></span>
           <span id="desktop-sync-label">本機模式</span>
         </button>
         <button id="desktop-lock-btn" class="lock-pill-btn" type="button" style="width:100%; justify-content:center;">
-          🔒 鎖定並登出
+          🔒 登出 / 切換帳號
         </button>
       </div>
     </aside>
@@ -522,7 +530,10 @@
             <h3 class="section-title">🎲 今日唔知食乜好？隨機幫你揀餐廳</h3>
             <span id="picker-candidate-count" class="field-hint" style="font-weight:700;">符合條件：0 間</span>
           </div>
-          <p class="field-hint" style="margin:0;">從你食過嘅餐廳資料庫入面，按「地區」、「最低評分」同「可否電子支付」隨機抽一間好食飯堂！</p>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+            <p class="field-hint" style="margin:0;">從全體共用餐廳資料庫入面，按「地區」、「最低評分」同「可否電子支付」隨機抽一間好食飯堂！</p>
+            <span id="picker-pool-badge" class="shared-pool-badge" style="display:none;">🌐 全體共用餐廳庫</span>
+          </div>
 
           <div class="picker-filters three-col">
             <div class="field">
@@ -684,32 +695,98 @@
         </div>
 
         <div class="settings-grid">
-          <!-- Cloud Sync Settings -->
+          <!-- Account & Cloud Sync Settings -->
           <div class="card">
             <div class="section-heading">
-              <h3 class="section-title">Google Apps Script 雲端同步</h3>
+              <h3 class="section-title">目前帳號與雲端同步</h3>
+            </div>
+            <div id="setting-account-summary" class="account-summary-box">
+              <div>
+                <div style="font-size:15px; font-weight:800; color:var(--ink-primary);">
+                  <span id="setting-account-name">未登入</span>
+                  <span id="setting-account-role" class="account-role-pill role-user" style="margin-left:6px;">一般用戶</span>
+                </div>
+                <div id="setting-account-username" class="field-hint" style="margin-top:2px;">帳號：—</div>
+              </div>
+              <button id="btn-switch-account" class="btn btn-sm btn-secondary" type="button">切換帳號</button>
             </div>
             <div id="cloud-status-box" class="status-box warn" style="margin-bottom:12px;">
-              尚未填寫 Web App URL，目前資料只儲存於此裝置瀏覽器本機。
+              尚未連接雲端後端。
             </div>
             <div class="form-grid">
               <div class="field">
                 <label for="setting-gas-url">Apps Script Web App URL（以 /exec 結尾）</label>
                 <input id="setting-gas-url" class="input" type="url" placeholder="https://script.google.com/macros/s/.../exec" />
               </div>
-              <div class="field">
-                <label for="setting-passcode">自訂通行碼（Passcode）</label>
-                <input id="setting-passcode" class="input" type="password" placeholder="輸入你喺 Code.gs 設定嘅密碼" autocomplete="off" />
-                <span class="field-hint">Apps Script 核對通行碼無誤先會讀寫 Google Sheets 及 Drive，防止外人亂改資料。</span>
-              </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button id="btn-save-sync-settings" class="btn btn-primary" type="button" style="flex:1;">儲存並測試連線</button>
+                <button id="btn-save-sync-settings" class="btn btn-primary" type="button" style="flex:1;">儲存網址並測試連線</button>
                 <button id="btn-pull-cloud" class="btn btn-secondary" type="button">立即從雲端拉取</button>
               </div>
               <button id="btn-wipe-logout" class="btn btn-danger-ghost btn-block" type="button">
                 🔒 登出並清除此裝置所有本機資料（公用電腦用）
               </button>
             </div>
+          </div>
+
+          <!-- Change My Password -->
+          <div class="card">
+            <div class="section-heading">
+              <h3 class="section-title">修改我嘅登入密碼</h3>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="setting-curr-pass">目前密碼</label>
+                <input id="setting-curr-pass" class="input" type="password" placeholder="輸入目前密碼" autocomplete="current-password" />
+              </div>
+              <div class="field">
+                <label for="setting-new-pass">新密碼（至少 6 位）</label>
+                <input id="setting-new-pass" class="input" type="password" placeholder="輸入新密碼" autocomplete="new-password" />
+              </div>
+              <div class="field">
+                <label for="setting-confirm-pass">確認新密碼</label>
+                <input id="setting-confirm-pass" class="input" type="password" placeholder="再輸入一次新密碼" autocomplete="new-password" />
+              </div>
+              <button id="btn-change-password" class="btn btn-primary" type="button">更新密碼</button>
+            </div>
+          </div>
+
+          <!-- Admin-Only User Management -->
+          <div id="admin-users-card" class="card" style="display:none; grid-column: 1 / -1;">
+            <div class="section-heading">
+              <h3 class="section-title">👑 管理員・帳號管理（獨立記賬開戶）</h3>
+              <button id="btn-admin-refresh-users" class="btn btn-sm btn-secondary" type="button">重新整理</button>
+            </div>
+            <p class="field-hint" style="margin-top:-6px; margin-bottom:12px;">
+              每個帳號嘅賬單、追數、同事名單同食飯報告完全獨立隔離；餐廳評分與「今日唔知食乜好」則共用全體餐廳庫。
+            </p>
+            <div class="form-grid" style="grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); align-items:end;">
+              <div class="field">
+                <label for="admin-new-username">新帳號名稱（英文/數字）</label>
+                <input id="admin-new-username" class="input" type="text" placeholder="例如：alice" autocapitalize="none" spellcheck="false" />
+              </div>
+              <div class="field">
+                <label for="admin-new-displayname">顯示稱呼</label>
+                <input id="admin-new-displayname" class="input" type="text" placeholder="例如：Alice" />
+              </div>
+              <div class="field">
+                <label for="admin-new-password">初始密碼（至少 6 位）</label>
+                <input id="admin-new-password" class="input" type="password" placeholder="設定初始密碼" autocomplete="new-password" />
+              </div>
+              <div class="field">
+                <label for="admin-new-role">權限角色</label>
+                <select id="admin-new-role" class="select">
+                  <option value="user">一般用戶（獨立數簿）</option>
+                  <option value="admin">管理員（可管理帳號）</option>
+                </select>
+              </div>
+              <button id="btn-admin-create-user" class="btn btn-primary" type="button" style="min-height:44px;">＋ 建立帳號</button>
+            </div>
+
+            <div id="admin-users-list" class="admin-user-list"></div>
+
+            <p class="field-hint" style="margin-top:12px;">
+              提示：你亦可以直接喺 Google Sheet 嘅 <code>Users</code> 工作表新增帳號（<code>passwordHash</code> 欄輸入初始明文密碼，該用戶首次登入時會自動加密成雜湊）。
+            </p>
           </div>
 
           <!-- AI Vision OCR Settings (OpenRouter / Gemini / Custom) -->
@@ -887,7 +964,7 @@
   <!-- ==================== Toast Notification ==================== -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="./config.js?v=20261214"></script>
-  <script src="./app.js?v=20261214"></script>
+  <script src="./config.js?v=20261216"></script>
+  <script src="./app.js?v=20261216"></script>
 </body>
 </html>

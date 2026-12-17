@@ -9,9 +9,11 @@
   const STORAGE_KEYS = {
     BILLS: 'lunchsplit_bills_v1',
     COLLEAGUES: 'lunchsplit_colleagues_v1',
+    SHARED_RESTAURANTS: 'lunchsplit_shared_restaurants_v1',
     SETTINGS: 'lunchsplit_settings_v1',
-    SESSION_UNLOCKED: 'lunchsplit_session_unlocked_v1',
-    SESSION_PASSCODE: 'lunchsplit_session_passcode_v1'
+    SESSION_UNLOCKED: 'lunchsplit_session_unlocked_v2',
+    SESSION_TOKEN: 'lunchsplit_session_token_v2',
+    SESSION_USER: 'lunchsplit_session_user_v2'
   };
 
   const DEFAULT_CFG = window.APP_CONFIG || {};
@@ -41,8 +43,12 @@
     },
 
     settings: initialSettings,
+    currentUser: initialSettings.currentUser || null,
+    adminUsers: [],
+    adminUsersLoaded: false,
     colleagues: loadColleagues(),
     bills: loadBills(),
+    sharedRestaurants: loadSharedRestaurants(),
 
     draft: createEmptyDraft(initialSettings.myName),
     currentWaMessage: ''
@@ -90,9 +96,12 @@
       saved = {};
     }
     const rememberDevice = Boolean(saved.rememberDevice);
-    let sessionPass = '';
+    let sessionToken = '';
+    let sessionUser = null;
     try {
-      sessionPass = sessionStorage.getItem(STORAGE_KEYS.SESSION_PASSCODE) || '';
+      sessionToken = sessionStorage.getItem(STORAGE_KEYS.SESSION_TOKEN) || '';
+      const rawUser = sessionStorage.getItem(STORAGE_KEYS.SESSION_USER);
+      if (rawUser) sessionUser = JSON.parse(rawUser);
     } catch (e) {}
 
     const aiProvider = saved.aiProvider || DEFAULT_CFG.AI_PROVIDER || 'openrouter';
@@ -103,7 +112,9 @@
 
     return {
       gasUrl: saved.gasUrl ?? DEFAULT_CFG.GAS_WEBAPP_URL ?? '',
-      passcode: sessionPass || (rememberDevice ? (saved.passcode || '') : '') || DEFAULT_CFG.PASSCODE || '',
+      lastUsername: saved.lastUsername || '',
+      sessionToken: sessionToken || (rememberDevice ? (saved.sessionToken || '') : ''),
+      currentUser: sessionUser || (rememberDevice ? (saved.currentUser || null) : null),
       rememberDevice,
       aiProvider,
       aiApiKey,
@@ -118,15 +129,21 @@
   function saveSettingsLocal() {
     const toPersist = {
       ...state.settings,
-      // 只有用戶明確勾選「記住呢部私人裝置」先會將密碼寫入 localStorage
-      passcode: state.settings.rememberDevice ? state.settings.passcode : ''
+      // 只有用戶明確勾選「記住呢部私人裝置」先會將臨時 Session Token 寫入 localStorage（絕不儲存明文密碼）
+      sessionToken: state.settings.rememberDevice ? state.settings.sessionToken : '',
+      currentUser: state.settings.rememberDevice ? state.currentUser : null
     };
     localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(toPersist));
     try {
-      if (state.settings.passcode) {
-        sessionStorage.setItem(STORAGE_KEYS.SESSION_PASSCODE, state.settings.passcode);
+      if (state.settings.sessionToken) {
+        sessionStorage.setItem(STORAGE_KEYS.SESSION_TOKEN, state.settings.sessionToken);
       } else {
-        sessionStorage.removeItem(STORAGE_KEYS.SESSION_PASSCODE);
+        sessionStorage.removeItem(STORAGE_KEYS.SESSION_TOKEN);
+      }
+      if (state.currentUser) {
+        sessionStorage.setItem(STORAGE_KEYS.SESSION_USER, JSON.stringify(state.currentUser));
+      } else {
+        sessionStorage.removeItem(STORAGE_KEYS.SESSION_USER);
       }
     } catch (e) {}
   }
@@ -157,6 +174,19 @@
 
   function saveBillsLocal() {
     localStorage.setItem(STORAGE_KEYS.BILLS, JSON.stringify(state.bills));
+  }
+
+  function loadSharedRestaurants() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(STORAGE_KEYS.SHARED_RESTAURANTS) || '[]');
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function saveSharedRestaurantsLocal() {
+    localStorage.setItem(STORAGE_KEYS.SHARED_RESTAURANTS, JSON.stringify(state.sharedRestaurants));
   }
 
   const RATING_CAPTIONS = {
@@ -332,7 +362,7 @@
   }
 
   function isCloudConfigured() {
-    return Boolean(state.settings.gasUrl && state.settings.gasUrl.trim() && state.settings.passcode && state.settings.passcode.trim());
+    return Boolean(state.settings.gasUrl && state.settings.gasUrl.trim() && state.settings.sessionToken && state.settings.sessionToken.trim());
   }
 
   let toastTimer = null;
@@ -370,18 +400,24 @@
    * 使用 Content-Type: text/plain;charset=utf-8 傳送 JSON 字串 + redirect: "follow"
    * 避免瀏覽器發出 OPTIONS Preflight 導致 Apps Script 報 CORS 錯誤。
    */
-  async function gasPost(action, extraPayload = {}) {
-    if (!isCloudConfigured()) {
-      throw new Error('尚未設定 Google Apps Script URL 或通行碼');
+  async function gasPost(action, extraPayload = {}, opts = {}) {
+    const url = (state.settings.gasUrl || '').trim();
+    if (!url) {
+      throw new Error('尚未設定 Google Apps Script URL');
+    }
+    if (!opts.anonymous && !isCloudConfigured()) {
+      throw new Error('尚未登入帳號，請先登入');
     }
 
     const bodyObj = {
       action,
-      passcode: state.settings.passcode.trim(),
       ...extraPayload
     };
+    if (!opts.anonymous) {
+      bodyObj.sessionToken = state.settings.sessionToken.trim();
+    }
 
-    const response = await fetch(state.settings.gasUrl.trim(), {
+    const response = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'text/plain;charset=utf-8'
@@ -405,8 +441,8 @@
     if (!json.ok) {
       const err = new Error(json.message || json.error || '雲端操作失敗');
       err.code = json.error || 'SERVER_ERROR';
-      if ((err.code === 'UNAUTHORIZED' || err.code === 'LOCKED_OUT') && state.isUnlocked) {
-        lockApp(false, err.message);
+      if (!opts.anonymous && (err.code === 'UNAUTHORIZED' || err.code === 'LOCKED_OUT' || err.code === 'ACCOUNT_DISABLED') && state.isUnlocked) {
+        lockApp(false, err.message, true);
       }
       throw err;
     }
@@ -424,13 +460,21 @@
     try {
       const res = await gasPost('getAllData');
       if (res.data) {
+        if (res.data.user) {
+          state.currentUser = res.data.user;
+          saveSettingsLocal();
+        }
         if (Array.isArray(res.data.bills)) {
           state.bills = res.data.bills;
           saveBillsLocal();
         }
-        if (Array.isArray(res.data.colleagues) && res.data.colleagues.length > 0) {
+        if (Array.isArray(res.data.colleagues)) {
           state.colleagues = uniqueNames(res.data.colleagues);
           saveColleaguesLocal();
+        }
+        if (Array.isArray(res.data.sharedRestaurants)) {
+          state.sharedRestaurants = res.data.sharedRestaurants;
+          saveSharedRestaurantsLocal();
         }
       }
       setSyncIndicator('ok', '雲端已同步');
@@ -1442,6 +1486,7 @@
   // ==================== Rendering Functions ====================
 
   function renderAll() {
+    renderAccountChrome();
     renderDashboard();
     renderBillWorkspace();
     renderHistory();
@@ -2320,7 +2365,7 @@
 
   function getAllRestaurantsCatalog() {
     const myName = state.settings.myName || '我';
-    const map = {};
+    const localMap = {};
 
     state.bills.forEach((bill) => {
       const name = String(bill.restaurantName || '').trim();
@@ -2332,8 +2377,8 @@
       const mySpend = mySplit ? Number(mySplit.finalAmount || 0) : 0;
       const bDate = String(bill.date || '').slice(0, 10);
 
-      if (!map[name]) {
-        map[name] = {
+      if (!localMap[name]) {
+        localMap[name] = {
           restaurantName: name,
           district: meta.district || '',
           epay: meta.epay || '',
@@ -2348,7 +2393,7 @@
         };
       }
 
-      const rec = map[name];
+      const rec = localMap[name];
       rec.visits++;
       rec.mySpendSum = round2(rec.mySpendSum + mySpend);
       rec.avgMySpend = round2(rec.mySpendSum / rec.visits);
@@ -2366,7 +2411,46 @@
       if (bDate > rec.lastDate) rec.lastDate = bDate;
     });
 
-    return Object.values(map).sort((a, b) => b.avgRating - a.avgRating || b.visits - a.visits);
+    // 若已從雲端拉取全體共用餐廳庫，以此為基礎並疊加本人嘅平均花費與剛新增嘅餐廳
+    const mergedMap = {};
+    if (Array.isArray(state.sharedRestaurants) && state.sharedRestaurants.length > 0) {
+      state.sharedRestaurants.forEach((sr) => {
+        const name = String(sr.restaurantName || '').trim();
+        if (!name || name === '未命名餐廳') return;
+        mergedMap[name] = {
+          restaurantName: name,
+          district: sr.district || '',
+          epay: sr.epay || '',
+          avgRating: Number(sr.avgRating || 0),
+          ratingCount: Number(sr.ratingCount || 0),
+          visits: Number(sr.visits || 0),
+          avgMySpend: 0,
+          lastDate: sr.lastDate || '',
+          openRiceUrl: buildOpenRiceUrl(name)
+        };
+      });
+    }
+
+    Object.keys(localMap).forEach((name) => {
+      const loc = localMap[name];
+      if (!mergedMap[name]) {
+        mergedMap[name] = loc;
+      } else {
+        mergedMap[name].avgMySpend = loc.avgMySpend;
+        if (loc.district && (!mergedMap[name].district || loc.lastDate >= mergedMap[name].lastDate)) {
+          mergedMap[name].district = loc.district;
+        }
+        if (loc.epay && (!mergedMap[name].epay || loc.lastDate >= mergedMap[name].lastDate)) {
+          mergedMap[name].epay = loc.epay;
+        }
+        if (mergedMap[name].ratingCount === 0 && loc.ratingCount > 0) {
+          mergedMap[name].avgRating = loc.avgRating;
+          mergedMap[name].ratingCount = loc.ratingCount;
+        }
+      }
+    });
+
+    return Object.values(mergedMap).sort((a, b) => b.avgRating - a.avgRating || b.visits - a.visits);
   }
 
   function getFilteredPickerCandidates() {
@@ -2395,6 +2479,15 @@
     if (!distSelect || !countEl || !spinBtn) return;
 
     const catalog = getAllRestaurantsCatalog();
+    const poolBadge = document.getElementById('picker-pool-badge');
+    if (poolBadge) {
+      if (Array.isArray(state.sharedRestaurants) && state.sharedRestaurants.length > 0) {
+        poolBadge.style.display = 'inline-flex';
+        poolBadge.textContent = `🌐 全體共用餐廳庫（共 ${catalog.length} 間）`;
+      } else {
+        poolBadge.style.display = 'none';
+      }
+    }
     const prevValue = distSelect.value || 'all';
 
     // 整理全部出現過嘅地區及餐廳數量
@@ -3379,9 +3472,203 @@
     modelInput.value = effectiveModel;
   }
 
+  function renderAccountChrome() {
+    const user = state.currentUser;
+    const desktopBadge = document.getElementById('desktop-account-badge');
+    const mobileSub = document.getElementById('mobile-account-sub');
+    if (user && user.username) {
+      const label = user.displayName || user.username;
+      const roleIcon = user.role === 'admin' ? '👑' : '👤';
+      if (desktopBadge) {
+        desktopBadge.innerHTML = `<span>${roleIcon} ${escapeHtml(label)}</span><span class="account-role-pill ${user.role === 'admin' ? '' : 'role-user'}">${user.role === 'admin' ? '管理員' : escapeHtml(user.username)}</span>`;
+      }
+      if (mobileSub) {
+        mobileSub.textContent = `${roleIcon} ${label}（${user.username}）`;
+      }
+    } else {
+      if (desktopBadge) desktopBadge.innerHTML = '<span>👤 未登入</span>';
+      if (mobileSub) mobileSub.textContent = '同事食飯分賬・追數';
+    }
+  }
+
+  function renderAdminUsersList() {
+    const listEl = document.getElementById('admin-users-list');
+    if (!listEl) return;
+    if (!state.adminUsersLoaded) {
+      listEl.innerHTML = '<div class="field-hint">正在載入帳號列表…</div>';
+      return;
+    }
+    if (!Array.isArray(state.adminUsers) || state.adminUsers.length === 0) {
+      listEl.innerHTML = '<div class="field-hint">暫無帳號紀錄。</div>';
+      return;
+    }
+
+    const me = state.currentUser?.username || '';
+    listEl.innerHTML = state.adminUsers
+      .map((u) => {
+        const isSelf = u.username === me;
+        const roleBadge = u.role === 'admin'
+          ? '<span class="account-role-pill">管理員</span>'
+          : '<span class="account-role-pill role-user">一般用戶</span>';
+        const statusBadge = u.active
+          ? '<span class="status-pill-active">啟用中</span>'
+          : '<span class="status-pill-disabled">已停用</span>';
+        const toggleBtn = isSelf
+          ? ''
+          : `<button class="btn btn-sm ${u.active ? 'btn-danger-ghost' : 'btn-outline'}" type="button" data-admin-action="toggle-active" data-username="${escapeHtml(u.username)}" data-active="${u.active ? '1' : '0'}">${u.active ? '停用' : '啟用'}</button>`;
+
+        return `
+          <div class="admin-user-row ${u.active ? '' : 'is-disabled'}">
+            <div class="admin-user-info">
+              <div class="admin-user-title">
+                <span>${escapeHtml(u.displayName || u.username)}</span>
+                <code style="font-size:12px; color:var(--ink-secondary);">${escapeHtml(u.username)}</code>
+                ${roleBadge}
+                ${statusBadge}
+                ${isSelf ? '<span class="field-hint">(目前登入)</span>' : ''}
+              </div>
+              <div class="admin-user-meta">已記錄 ${Number(u.billCount || 0)} 張賬單</div>
+            </div>
+            <div class="admin-user-actions">
+              <button class="btn btn-sm btn-secondary" type="button" data-admin-action="reset-pass" data-username="${escapeHtml(u.username)}">重設密碼</button>
+              ${toggleBtn}
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  async function loadAdminUsers(silent = true) {
+    if (!state.currentUser || state.currentUser.role !== 'admin' || !isCloudConfigured()) return;
+    try {
+      const res = await gasPost('adminListUsers');
+      state.adminUsers = Array.isArray(res.data?.users) ? res.data.users : [];
+      state.adminUsersLoaded = true;
+      renderAdminUsersList();
+      if (!silent) showToast(`已載入 ${state.adminUsers.length} 個帳號`);
+    } catch (err) {
+      state.adminUsersLoaded = true;
+      const listEl = document.getElementById('admin-users-list');
+      if (listEl) listEl.innerHTML = `<div class="field-hint" style="color:var(--danger);">無法載入帳號列表：${escapeHtml(err.message)}</div>`;
+      if (!silent) showToast(`載入帳號列表失敗：${err.message}`, 3600);
+    }
+  }
+
+  async function handleChangePassword() {
+    const curr = document.getElementById('setting-curr-pass').value;
+    const next = document.getElementById('setting-new-pass').value;
+    const confirm = document.getElementById('setting-confirm-pass').value;
+
+    if (!curr || !next) {
+      showToast('請輸入目前密碼同新密碼');
+      return;
+    }
+    if (next.length < 6) {
+      showToast('新密碼至少需要 6 個字元');
+      return;
+    }
+    if (next !== confirm) {
+      showToast('兩次輸入嘅新密碼唔一致');
+      return;
+    }
+
+    const btn = document.getElementById('btn-change-password');
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '更新中…';
+    try {
+      const res = await gasPost('changePassword', { currentPassword: curr, newPassword: next });
+      if (res.data?.sessionToken) {
+        state.settings.sessionToken = res.data.sessionToken;
+        saveSettingsLocal();
+      }
+      document.getElementById('setting-curr-pass').value = '';
+      document.getElementById('setting-new-pass').value = '';
+      document.getElementById('setting-confirm-pass').value = '';
+      showToast('密碼已成功更新！');
+    } catch (err) {
+      showToast(`更新密碼失敗：${err.message}`, 4000);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+
+  async function handleAdminCreateUser() {
+    const username = document.getElementById('admin-new-username').value.trim().toLowerCase();
+    const displayName = document.getElementById('admin-new-displayname').value.trim();
+    const password = document.getElementById('admin-new-password').value;
+    const role = document.getElementById('admin-new-role').value;
+
+    if (!/^[a-z0-9_.-]{2,30}$/.test(username)) {
+      showToast('帳號名稱須為 2–30 位英文小寫、數字或符號 (._-)');
+      return;
+    }
+    if (password.length < 6) {
+      showToast('初始密碼至少需要 6 個字元');
+      return;
+    }
+
+    const btn = document.getElementById('btn-admin-create-user');
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '建立中…';
+    try {
+      await gasPost('adminCreateUser', {
+        username,
+        displayName: displayName || username,
+        password,
+        role
+      });
+      document.getElementById('admin-new-username').value = '';
+      document.getElementById('admin-new-displayname').value = '';
+      document.getElementById('admin-new-password').value = '';
+      document.getElementById('admin-new-role').value = 'user';
+      showToast(`已成功建立帳號「${username}」！`);
+      await loadAdminUsers(true);
+    } catch (err) {
+      showToast(`建立帳號失敗：${err.message}`, 4000);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+
+  async function handleAdminUserAction(action, username, currentActive) {
+    if (!username) return;
+    if (action === 'reset-pass') {
+      const nextPass = window.prompt(`為帳號「${username}」設定新密碼（至少 6 位，設定後對方需重新登入）：`);
+      if (nextPass === null) return;
+      if (nextPass.length < 6) {
+        showToast('新密碼至少需要 6 個字元');
+        return;
+      }
+      try {
+        await gasPost('adminUpdateUser', { username, newPassword: nextPass });
+        showToast(`已重設「${username}」嘅密碼！`);
+      } catch (err) {
+        showToast(`重設失敗：${err.message}`, 4000);
+      }
+      return;
+    }
+
+    if (action === 'toggle-active') {
+      const nextActive = !currentActive;
+      const ok = window.confirm(`確定要${nextActive ? '重新啟用' : '停用'}帳號「${username}」？`);
+      if (!ok) return;
+      try {
+        await gasPost('adminUpdateUser', { username, active: nextActive });
+        showToast(`已${nextActive ? '啟用' : '停用'}帳號「${username}」`);
+        await loadAdminUsers(true);
+      } catch (err) {
+        showToast(`更新失敗：${err.message}`, 4000);
+      }
+    }
+  }
+
   function renderSettings() {
     document.getElementById('setting-gas-url').value = state.settings.gasUrl;
-    document.getElementById('setting-passcode').value = state.settings.passcode;
     document.getElementById('setting-ai-provider').value = state.settings.aiProvider || 'openrouter';
     document.getElementById('setting-ai-endpoint').value = state.settings.aiCustomEndpoint || '';
     document.getElementById('setting-ai-key').value = state.settings.aiApiKey || '';
@@ -3390,13 +3677,40 @@
     document.getElementById('setting-gender').value = state.settings.gender || 'male';
     document.getElementById('setting-payment-note').value = state.settings.paymentNote;
 
+    const user = state.currentUser;
+    const nameEl = document.getElementById('setting-account-name');
+    const roleEl = document.getElementById('setting-account-role');
+    const unameEl = document.getElementById('setting-account-username');
+    if (nameEl && roleEl && unameEl) {
+      if (user && user.username) {
+        nameEl.textContent = user.displayName || user.username;
+        roleEl.textContent = user.role === 'admin' ? '管理員' : '一般用戶';
+        roleEl.className = `account-role-pill ${user.role === 'admin' ? '' : 'role-user'}`;
+        unameEl.textContent = `帳號：${user.username}（此帳號嘅賬單、追數同報告完全獨立）`;
+      } else {
+        nameEl.textContent = '未登入';
+        roleEl.textContent = '訪客';
+        roleEl.className = 'account-role-pill role-user';
+        unameEl.textContent = '帳號：—';
+      }
+    }
+
+    const adminCard = document.getElementById('admin-users-card');
+    if (adminCard) {
+      const isAdmin = Boolean(user && user.role === 'admin');
+      adminCard.style.display = isAdmin ? 'block' : 'none';
+      if (isAdmin) {
+        renderAdminUsersList();
+      }
+    }
+
     const statusBox = document.getElementById('cloud-status-box');
     if (isCloudConfigured()) {
       statusBox.className = 'status-box ok';
-      statusBox.textContent = '已設定 Apps Script 雲端後端，所有記賬、收款狀態及單據相片會自動同步至你嘅 Google Sheets 與 Google Drive。';
+      statusBox.textContent = `已登入帳號「${user?.username || '—'}」並連接雲端後端，所有記賬、收款狀態及單據相片會自動同步至你專屬嘅獨立空間。`;
     } else {
       statusBox.className = 'status-box warn';
-      statusBox.textContent = '尚未設定 Web App URL 或通行碼，目前資料只儲存於此瀏覽器本機。請參考部署教學貼上 URL 即可跨裝置同步。';
+      statusBox.textContent = '尚未登入或未設定 Web App URL，請先登入以跨裝置同步。';
     }
 
     const listEl = document.getElementById('settings-colleagues-list');
@@ -3426,6 +3740,9 @@
     document.querySelectorAll('[data-view]').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.view === viewName);
     });
+    if (viewName === 'settings' && state.currentUser?.role === 'admin' && !state.adminUsersLoaded) {
+      loadAdminUsers(true);
+    }
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
@@ -3770,13 +4087,12 @@
     // Settings view controls
     document.getElementById('btn-save-sync-settings').addEventListener('click', async () => {
       state.settings.gasUrl = document.getElementById('setting-gas-url').value.trim();
-      state.settings.passcode = document.getElementById('setting-passcode').value.trim();
       saveSettingsLocal();
       renderSettings();
 
       if (!isCloudConfigured()) {
         setSyncIndicator('local', '本機模式');
-        showToast('已切換回本機模式');
+        showToast('請重新登入以連接新網址');
         return;
       }
 
@@ -3792,6 +4108,20 @@
     });
 
     document.getElementById('btn-pull-cloud').addEventListener('click', () => syncPullFromCloud(false));
+
+    document.getElementById('btn-switch-account')?.addEventListener('click', () => {
+      lockApp(false);
+      showToast('已登出目前帳號，請輸入另一組帳號密碼登入');
+    });
+
+    document.getElementById('btn-change-password')?.addEventListener('click', handleChangePassword);
+    document.getElementById('btn-admin-refresh-users')?.addEventListener('click', () => loadAdminUsers(false));
+    document.getElementById('btn-admin-create-user')?.addEventListener('click', handleAdminCreateUser);
+    document.getElementById('admin-users-list')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-admin-action]');
+      if (!btn) return;
+      handleAdminUserAction(btn.dataset.adminAction, btn.dataset.username, btn.dataset.active === '1');
+    });
 
     document.getElementById('setting-ai-provider').addEventListener('change', (e) => {
       const nextProv = e.target.value;
@@ -4025,12 +4355,12 @@
     ['mobile-lock-btn', 'desktop-lock-btn'].forEach((id) => {
       document.getElementById(id)?.addEventListener('click', () => {
         lockApp(false);
-        showToast('已鎖定畫面，下次進入需重新輸入通行碼');
+        showToast('已登出帳號，下次進入需重新輸入帳號密碼');
       });
     });
 
     document.getElementById('btn-wipe-logout')?.addEventListener('click', () => {
-      const ok = window.confirm('確定登出並清除此裝置儲存嘅所有本機快取、密碼及 API Key？（Google Sheets 雲端資料完全唔受影響）');
+      const ok = window.confirm('確定登出並清除此裝置儲存嘅所有本機快取、登入憑證及 API Key？（Google Sheets 雲端資料完全唔受影響）');
       if (!ok) return;
       lockApp(true);
       showToast('已安全登出並清除此裝置所有本機資料！', 3200);
@@ -4054,6 +4384,10 @@
   function renderLockScreen(errorMsg = '') {
     const hasUrl = Boolean(state.settings.gasUrl && state.settings.gasUrl.trim());
     document.getElementById('lock-gas-url').value = state.settings.gasUrl || '';
+    const usernameInput = document.getElementById('lock-username');
+    if (usernameInput) {
+      usernameInput.value = state.settings.lastUsername || '';
+    }
     document.getElementById('lock-passcode').value = '';
     document.getElementById('lock-remember-device').checked = Boolean(state.settings.rememberDevice);
 
@@ -4062,7 +4396,9 @@
     showLockError(errorMsg);
 
     setTimeout(() => {
-      const target = hasUrl ? document.getElementById('lock-passcode') : document.getElementById('lock-gas-url');
+      const target = !hasUrl
+        ? document.getElementById('lock-gas-url')
+        : (usernameInput && !usernameInput.value.trim() ? usernameInput : document.getElementById('lock-passcode'));
       target?.focus();
     }, 60);
   }
@@ -4072,37 +4408,69 @@
     document.body.classList.remove('is-locked');
     try {
       sessionStorage.setItem(STORAGE_KEYS.SESSION_UNLOCKED, '1');
-      if (state.settings.passcode) {
-        sessionStorage.setItem(STORAGE_KEYS.SESSION_PASSCODE, state.settings.passcode);
+      if (state.settings.sessionToken) {
+        sessionStorage.setItem(STORAGE_KEYS.SESSION_TOKEN, state.settings.sessionToken);
+      }
+      if (state.currentUser) {
+        sessionStorage.setItem(STORAGE_KEYS.SESSION_USER, JSON.stringify(state.currentUser));
       }
     } catch (e) {}
     renderAll();
   }
 
-  function lockApp(wipeLocal = false, errorMsg = '') {
+  function lockApp(wipeLocal = false, errorMsg = '', skipServerLogout = false) {
+    const prevToken = state.settings.sessionToken;
+    const prevUrl = state.settings.gasUrl;
+
+    // 靜默通知後端撤銷舊 Session Token（不阻塞登出介面）
+    if (!skipServerLogout && prevToken && prevUrl) {
+      fetch(prevUrl.trim(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'logout', sessionToken: prevToken }),
+        redirect: 'follow'
+      }).catch(() => {});
+    }
+
     state.isUnlocked = false;
+    state.currentUser = null;
+    state.adminUsers = [];
+    state.adminUsersLoaded = false;
+    state.expandedDebtPeople.clear();
+    state.expandedHistoryBills.clear();
+    state.expandedReportBills.clear();
     document.body.classList.add('is-locked');
+
     try {
       sessionStorage.removeItem(STORAGE_KEYS.SESSION_UNLOCKED);
-      sessionStorage.removeItem(STORAGE_KEYS.SESSION_PASSCODE);
+      sessionStorage.removeItem(STORAGE_KEYS.SESSION_TOKEN);
+      sessionStorage.removeItem(STORAGE_KEYS.SESSION_USER);
     } catch (e) {}
 
+    // 登出即清除本機賬單及同事快取，防止同機切換另一帳號時見到上一位用戶嘅資料
+    localStorage.removeItem(STORAGE_KEYS.BILLS);
+    localStorage.removeItem(STORAGE_KEYS.COLLEAGUES);
+    localStorage.removeItem(STORAGE_KEYS.SHARED_RESTAURANTS);
+    state.bills = [];
+    state.colleagues = [];
+    state.sharedRestaurants = [];
+
     if (wipeLocal) {
-      localStorage.removeItem(STORAGE_KEYS.BILLS);
-      localStorage.removeItem(STORAGE_KEYS.COLLEAGUES);
       localStorage.removeItem(STORAGE_KEYS.SETTINGS);
-      state.bills = [];
-      state.colleagues = uniqueNames(DEFAULT_CFG.DEFAULT_COLLEAGUES || ['陳大文', '李小美', '張志明']);
       state.settings = loadSettings();
       state.settings.gasUrl = '';
-      state.settings.passcode = '';
+      state.settings.lastUsername = '';
+      state.settings.sessionToken = '';
+      state.settings.currentUser = null;
       state.settings.aiApiKey = '';
       state.settings.rememberDevice = false;
       state.draft = createEmptyDraft(state.settings.myName);
     } else {
       state.settings.rememberDevice = false;
-      state.settings.passcode = '';
+      state.settings.sessionToken = '';
+      state.settings.currentUser = null;
       saveSettingsLocal();
+      state.draft = createEmptyDraft(state.settings.myName);
     }
 
     closeModals();
@@ -4111,7 +4479,8 @@
 
   async function handleUnlockSubmit() {
     const url = document.getElementById('lock-gas-url').value.trim();
-    const passcode = document.getElementById('lock-passcode').value.trim();
+    const username = (document.getElementById('lock-username')?.value || '').trim().toLowerCase();
+    const password = document.getElementById('lock-passcode').value;
     const remember = document.getElementById('lock-remember-device').checked;
 
     if (!url) {
@@ -4119,36 +4488,58 @@
       document.getElementById('lock-url-field').style.display = 'flex';
       return;
     }
-    if (!passcode) {
-      showLockError('請輸入私人通行碼（Passcode）。');
+    if (!username) {
+      showLockError('請輸入帳號名稱（例如：admin）。');
+      document.getElementById('lock-username')?.focus();
+      return;
+    }
+    if (!password) {
+      showLockError('請輸入登入密碼。');
+      document.getElementById('lock-passcode')?.focus();
       return;
     }
 
     const btn = document.getElementById('btn-unlock-app');
     const origText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = '正在向 Google 後端驗證通行碼…';
+    btn.textContent = '正在驗證帳號及密碼…';
     showLockError('');
 
     const prevUrl = state.settings.gasUrl;
-    const prevPass = state.settings.passcode;
-    const prevRemember = state.settings.rememberDevice;
-
+    const prevUsername = state.settings.lastUsername;
     state.settings.gasUrl = url;
-    state.settings.passcode = passcode;
-    state.settings.rememberDevice = remember;
 
     try {
-      await gasPost('ping');
+      const res = await gasPost('login', { username, password }, { anonymous: true });
+      const loginData = res.data || {};
+      if (!loginData.sessionToken || !loginData.user) {
+        throw new Error('後端未回傳有效登入憑證，請確認已完成 Code.gs v2.0 重新部署');
+      }
+
+      // 若切換到不同帳號，重設目前分賬草稿與稱呼
+      if (prevUsername && prevUsername !== loginData.user.username) {
+        state.bills = [];
+        state.colleagues = [];
+        state.settings.myName = loginData.user.displayName || '我';
+      } else if (!state.settings.myName || state.settings.myName === '我') {
+        state.settings.myName = loginData.user.displayName || '我';
+      }
+
+      state.settings.lastUsername = loginData.user.username;
+      state.settings.sessionToken = loginData.sessionToken;
+      state.settings.rememberDevice = remember;
+      state.currentUser = loginData.user;
+      state.adminUsers = [];
+      state.adminUsersLoaded = false;
+      state.draft = createEmptyDraft(state.settings.myName);
+
       saveSettingsLocal();
       unlockAppUi();
       await syncPullFromCloud(true);
-      showToast('驗證成功，歡迎返嚟！');
+      showToast(`歡迎返嚟，${loginData.user.displayName || loginData.user.username}！`);
     } catch (err) {
       state.settings.gasUrl = prevUrl || url;
-      state.settings.passcode = prevPass;
-      state.settings.rememberDevice = prevRemember;
-      showLockError(err.message || '驗證失敗，請檢查網址及通行碼');
+      showLockError(err.message || '登入失敗，請檢查帳號名稱同密碼');
     } finally {
       btn.disabled = false;
       btn.textContent = origText;
@@ -4196,8 +4587,8 @@
         await gasPost('ping');
         await syncPullFromCloud(true);
       } catch (err) {
-        if (err && (err.code === 'UNAUTHORIZED' || err.code === 'LOCKED_OUT')) {
-          lockApp(false, err.message || '通行碼已失效，請重新輸入登入');
+        if (err && (err.code === 'UNAUTHORIZED' || err.code === 'LOCKED_OUT' || err.code === 'ACCOUNT_DISABLED')) {
+          lockApp(false, err.message || '登入憑證已失效，請重新輸入帳號及密碼登入', true);
         } else {
           // 網絡短暫中斷（例如剛從 WhatsApp 返回）：保持解鎖並於 1.5 秒後靜默重試同步
           setSyncIndicator('syncing', '重新連線中…');
@@ -4211,7 +4602,7 @@
       return;
     }
 
-    // 預設鎖定畫面，必須先通過通行碼驗證先可以進入
+    // 預設鎖定畫面，必須先通過帳號密碼登入驗證先可以進入
     document.body.classList.add('is-locked');
     renderLockScreen();
   }

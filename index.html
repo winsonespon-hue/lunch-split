@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=20261221b" />
+  <link rel="stylesheet" href="./styles.css?v=20261221e" />
 </head>
 <body class="is-locked">
   <!-- ==================== Public Shared Roulette Wheel Screen (?wheel=...) ==================== -->
@@ -106,6 +106,10 @@
 
         <div id="public-pay-error" class="auth-error" role="alert"></div>
 
+        <div id="public-pay-loading" class="field-hint" style="display:none; text-align:center; padding:24px 10px;">
+          ⏳ 正在載入你嘅專屬付款、單據及評分頁…
+        </div>
+
         <div id="public-pay-content">
           <div class="pay-hero-box">
             <div id="public-pay-greeting" class="pay-hero-label">應付總額</div>
@@ -154,12 +158,25 @@
             </p>
           </div>
 
-          <!-- Meals Breakdown -->
+          <!-- Meals Breakdown + Receipt Icon Buttons -->
           <div id="public-pay-meals-box" class="pay-meals-box" style="display:none;">
             <div class="pay-method-head" style="margin-bottom:8px;">
-              <strong>🍜 今次飯錢明細</strong>
+              <strong>🍜 今次飯錢明細與單據</strong>
             </div>
             <div id="public-pay-meals-list" class="pay-meals-list"></div>
+          </div>
+
+          <!-- Embedded Restaurant Rating Section (All-in-One Hub) -->
+          <div id="public-pay-rate-box" class="pay-method-box" style="display:none; margin-top:12px; background:#fffbeb; border-color:#fde68a;">
+            <div class="pay-method-head">
+              <span class="pay-badge" style="background:#d97706; color:#fff;">⭐ 餐廳評分</span>
+              <strong>順手幫今次餐廳評個分（1–5 星）</strong>
+            </div>
+            <div id="public-pay-rate-list" class="rate-card-list" style="margin-bottom:10px;"></div>
+            <button id="btn-public-pay-submit-ratings" class="btn btn-primary btn-block" type="button">
+              ⭐ 提交我嘅評分
+            </button>
+            <div id="public-pay-rate-done" class="field-hint" style="display:none; text-align:center; color:#15803d; font-weight:700; margin-top:8px;"></div>
           </div>
 
           <p id="public-pay-note" class="field-hint" style="text-align:center; margin:12px 0 0; display:none;"></p>
@@ -1244,6 +1261,18 @@
         <h3 id="wa-modal-title" class="modal-title">WhatsApp 追數訊息預覽</h3>
         <button id="wa-modal-close" class="btn btn-icon btn-secondary" type="button" aria-label="關閉">✕</button>
       </div>
+
+      <div class="wa-opt-bar">
+        <label class="wa-opt-chip" for="wa-opt-hub-link">
+          <input id="wa-opt-hub-link" type="checkbox" checked />
+          <span>🔗 合併成一條短連結（付款・睇單・評分）</span>
+        </label>
+        <label class="wa-opt-chip" for="wa-opt-inline-receipt">
+          <input id="wa-opt-inline-receipt" type="checkbox" />
+          <span>🧾 訊息內顯示單據連結</span>
+        </label>
+      </div>
+
       <div class="wa-preview-box">
         <div id="wa-message-preview" class="wa-bubble"></div>
       </div>
@@ -1253,11 +1282,11 @@
           <canvas id="wa-modal-qr-canvas" width="112" height="112" aria-label="FPS 收款 QR 預覽"></canvas>
         </div>
         <div class="wa-pay-tools-body">
-          <div id="wa-pay-tools-title" class="wa-pay-tools-title">💳 已附上專屬付款頁</div>
-          <div id="wa-pay-tools-sub" class="field-hint" style="margin:2px 0 8px;">同事撳入訊息連結即可用 PayMe 或 FPS 自動填銀碼過數</div>
+          <div id="wa-pay-tools-title" class="wa-pay-tools-title">💳 已附上三合一專屬頁</div>
+          <div id="wa-pay-tools-sub" class="field-hint" style="margin:2px 0 8px;">同事撳入訊息連結即可用 PayMe / FPS 過數、睇單據同評分</div>
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <button id="btn-wa-download-qr" class="btn btn-sm btn-secondary" type="button" style="display:none;">📥 儲存 FPS QR 圖</button>
-            <a id="btn-wa-open-pay-page" class="btn btn-sm btn-outline" href="#" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">👁️ 預覽付款頁 ↗</a>
+            <a id="btn-wa-open-pay-page" class="btn btn-sm btn-outline" href="#" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">👁️ 預覽專屬頁 ↗</a>
           </div>
         </div>
       </div>
@@ -1283,7 +1312,7 @@
   <!-- ==================== Toast Notification ==================== -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="./config.js?v=20261221d"></script>
-  <script src="./app.js?v=20261221d"></script>
+  <script src="./config.js?v=20261221e"></script>
+  <script src="./app.js?v=20261221e"></script>
 </body>
 </html>

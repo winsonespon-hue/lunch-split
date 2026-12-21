@@ -62,10 +62,12 @@
 
   const AI_MODEL_PRESETS = {
     openrouter: [
-      { value: 'nvidia/nemotron-3.5-super-vl:free', label: 'nvidia/nemotron-3.5-super-vl:free（免費推薦・實測 3 秒極準）' },
-      { value: 'google/gemma-4-26b-a4b-it:free', label: 'google/gemma-4-26b-a4b-it:free（免費備用・Gemma 4 視覺）' },
+      { value: 'openrouter/free', label: 'openrouter/free（免費智能自動分流・自動揀最穩視覺模型）' },
+      { value: 'google/gemma-4-26b-a4b-it:free', label: 'google/gemma-4-26b-a4b-it:free（免費・Gemma 4 視覺）' },
       { value: 'google/gemma-4-31b-it:free', label: 'google/gemma-4-31b-it:free（免費・Gemma 4 大模型）' },
-      { value: 'google/gemini-2.5-flash', label: 'google/gemini-2.5-flash（付費極平・最穩定）' },
+      { value: 'nvidia/nemotron-3.5-super-vl:free', label: 'nvidia/nemotron-3.5-super-vl:free（免費・Nemotron 3.5 視覺）' },
+      { value: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', label: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free（免費備用・Omni 視覺）' },
+      { value: 'google/gemini-2.5-flash', label: 'google/gemini-2.5-flash（付費極平・最穩定秒出）' },
       { value: 'qwen/qwen2.5-vl-72b-instruct', label: 'qwen/qwen2.5-vl-72b-instruct（付費・中文單據強）' },
       { value: 'openai/gpt-4o-mini', label: 'openai/gpt-4o-mini（付費・穩定快速）' }
     ],
@@ -82,9 +84,11 @@
   };
 
   const OPENROUTER_FREE_VISION_FALLBACKS = [
-    'nvidia/nemotron-3.5-super-vl:free',
+    'openrouter/free',
     'google/gemma-4-26b-a4b-it:free',
-    'google/gemma-4-31b-it:free'
+    'google/gemma-4-31b-it:free',
+    'nvidia/nemotron-3.5-super-vl:free',
+    'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free'
   ];
 
   const DAILY_NUTRITION_RDA = {
@@ -569,6 +573,7 @@
 
   function extractJsonObject(rawText) {
     const cleaned = String(rawText || '')
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
       .replace(/```json\s*/gi, '')
       .replace(/```/g, '')
       .trim();
@@ -623,19 +628,26 @@
       if (resp.status === 402) throw new Error('帳戶餘額不足 (402)：可改選 :free 免費模型或增值少少');
       if (resp.status === 429) throw new Error('免費模型暫時繁忙或超過速率限制 (429)，請稍候再試或改用其他模型');
       if (resp.status === 404) throw new Error(`搵唔到模型「${model}」(404)，請喺設定更換其他模型 ID`);
+      if (resp.status === 503 || resp.status === 502 || resp.status === 504) {
+        throw new Error(`模型供應商暫時故障 (${resp.status})：${errTxt.slice(0, 140)}`);
+      }
       throw new Error(`AI API 錯誤 (${resp.status})：${errTxt.slice(0, 180)}`);
     }
 
     const data = await resp.json();
-    const content = data?.choices?.[0]?.message?.content;
+    const msgObj = data?.choices?.[0]?.message || {};
+    const content = msgObj.content;
     const rawText = Array.isArray(content)
       ? content.map((part) => (typeof part === 'string' ? part : part.text || '')).join('\n')
-      : content;
+      : (content || msgObj.reasoning || '');
 
     if (!rawText) {
       throw new Error('AI 沒有回傳任何識別文字');
     }
-    return extractJsonObject(rawText);
+    return {
+      parsed: extractJsonObject(rawText),
+      actualModel: data?.model || model
+    };
   }
 
   async function callGeminiDirect(base64, mimeType) {
@@ -727,7 +739,7 @@
 
     const provider = state.settings.aiProvider || 'openrouter';
     const apiKey = (state.settings.aiApiKey || '').trim();
-    const model = (state.settings.aiModel || '').trim() || (provider === 'gemini' ? 'gemini-2.5-flash' : 'nvidia/nemotron-3.5-super-vl:free');
+    const model = (state.settings.aiModel || '').trim() || (provider === 'gemini' ? 'gemini-2.5-flash' : 'openrouter/free');
     const hasLocalKey = Boolean(apiKey);
     const hasCloud = isCloudConfigured();
 
@@ -743,17 +755,19 @@
       let usedModel = model;
       if (hasLocalKey) {
         if (provider === 'openrouter') {
-          const candidates = model.endsWith(':free')
+          const isFreeMode = model === 'openrouter/free' || model.endsWith(':free');
+          const candidates = isFreeMode
             ? [model, ...OPENROUTER_FREE_VISION_FALLBACKS.filter((m) => m !== model)]
             : [model];
           let lastErr = null;
+          const triedErrors = [];
           for (let i = 0; i < candidates.length; i++) {
             const candidate = candidates[i];
             if (i > 0) {
-              showOcrBanner(`模型繁忙，自動切換備用免費模型（${candidate}）…`, { loading: true });
+              showOcrBanner(`上一個模型暫時故障／繁忙，自動切換備用免費模型（${candidate}）…`, { loading: true });
             }
             try {
-              parsed = await callOpenAICompatibleVision(
+              const res = await callOpenAICompatibleVision(
                 'https://openrouter.ai/api/v1/chat/completions',
                 apiKey,
                 candidate,
@@ -761,13 +775,21 @@
                 payload.mimeType,
                 true
               );
-              usedModel = candidate;
+              parsed = res.parsed;
+              usedModel = res.actualModel || candidate;
               lastErr = null;
               break;
             } catch (e) {
               lastErr = e;
-              const retryable = /429|404/.test(e.message || '');
-              if (!retryable || i === candidates.length - 1) throw e;
+              const shortReason = (e.message || '').match(/\(\d{3}\)/)?.[0] || '錯誤';
+              triedErrors.push(`${candidate} ${shortReason}`);
+              const isFatalAuthOrBilling = /\(401\)|\(402\)/.test(e.message || '');
+              if (isFatalAuthOrBilling || i === candidates.length - 1) {
+                if (!isFatalAuthOrBilling && candidates.length > 1) {
+                  throw new Error(`已自動嘗試 ${candidates.length} 個免費視覺模型均暫時繁忙或維護中（${triedErrors.join(' → ')}）。建議稍候 1 分鐘重試，或於設定轉用極平付費模型 google/gemini-2.5-flash。`);
+                }
+                throw e;
+              }
             }
           }
           if (lastErr) throw lastErr;
@@ -776,7 +798,7 @@
           if (!customEndpoint) {
             throw new Error('請先喺「設定與同步」填寫自訂 API Endpoint URL');
           }
-          parsed = await callOpenAICompatibleVision(
+          const customRes = await callOpenAICompatibleVision(
             customEndpoint,
             apiKey,
             model,
@@ -784,6 +806,8 @@
             payload.mimeType,
             false
           );
+          parsed = customRes.parsed;
+          usedModel = customRes.actualModel || model;
         } else {
           parsed = await callGeminiDirect(payload.base64, payload.mimeType);
         }

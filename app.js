@@ -77,7 +77,8 @@
       { value: 'gemini-2.5-pro', label: 'gemini-2.5-pro（複雜手寫單推薦）' }
     ],
     custom: [
-      { value: 'glm-4v-flash', label: '智譜 glm-4v-flash（免費視覺模型）' },
+      { value: 'glm-4.6v-flash', label: 'Z.ai / 智譜 glm-4.6v-flash（免費視覺模型・推薦）' },
+      { value: 'glm-4v-flash', label: '智譜中國版 glm-4v-flash（免費視覺模型）' },
       { value: 'qwen-vl-plus', label: '阿里雲通義千問 qwen-vl-plus' },
       { value: 'gpt-4o-mini', label: 'OpenAI gpt-4o-mini' }
     ]
@@ -798,16 +799,48 @@
           if (!customEndpoint) {
             throw new Error('請先喺「設定與同步」填寫自訂 API Endpoint URL');
           }
-          const customRes = await callOpenAICompatibleVision(
-            customEndpoint,
-            apiKey,
-            model,
-            payload.base64,
-            payload.mimeType,
-            false
-          );
-          parsed = customRes.parsed;
-          usedModel = customRes.actualModel || model;
+          const relayViaGas = async () => {
+            showOcrBanner(`正在經 Google Apps Script 後端安全轉發（${model}）…`, { loading: true });
+            const res = await gasPost('ocrReceipt', {
+              provider: 'custom',
+              endpoint: customEndpoint,
+              apiKey,
+              model,
+              imageBase64: payload.base64,
+              mimeType: payload.mimeType,
+              promptText: buildReceiptOcrPrompt()
+            });
+            return { parsed: res.data, actualModel: model };
+          };
+
+          // api.z.ai 伺服器有瀏覽器 CORS 限制，若已連接雲端後端則直接經 Apps Script 轉發
+          if (/^https:\/\/api\.z\.ai\//i.test(customEndpoint) && hasCloud) {
+            const relayRes = await relayViaGas();
+            parsed = relayRes.parsed;
+            usedModel = relayRes.actualModel || model;
+          } else {
+            try {
+              const customRes = await callOpenAICompatibleVision(
+                customEndpoint,
+                apiKey,
+                model,
+                payload.base64,
+                payload.mimeType,
+                false
+              );
+              parsed = customRes.parsed;
+              usedModel = customRes.actualModel || model;
+            } catch (directErr) {
+              const isCorsOrNetwork = /failed to fetch|networkerror|load failed|cors/i.test(directErr?.message || '');
+              if (isCorsOrNetwork && hasCloud) {
+                const relayRes = await relayViaGas();
+                parsed = relayRes.parsed;
+                usedModel = relayRes.actualModel || model;
+              } else {
+                throw directErr;
+              }
+            }
+          }
         } else {
           parsed = await callGeminiDirect(payload.base64, payload.mimeType);
         }

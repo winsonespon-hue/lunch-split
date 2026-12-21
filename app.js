@@ -48,6 +48,8 @@
     adminUsersLoaded: false,
     adminAuditLogs: [],
     adminAuditLogsLoaded: false,
+    adminBackupStatus: null,
+    adminBackupLoaded: false,
     colleagues: loadColleagues(),
     bills: loadBills(),
     sharedRestaurants: loadSharedRestaurants(),
@@ -3706,6 +3708,14 @@
       }
     }
 
+    const backupCard = document.getElementById('admin-backup-card');
+    if (backupCard) {
+      backupCard.style.display = isAdmin ? 'block' : 'none';
+      if (isAdmin) {
+        renderAdminBackupPanel();
+      }
+    }
+
     const auditCard = document.getElementById('admin-audit-card');
     if (auditCard) {
       auditCard.style.display = isAdmin ? 'block' : 'none';
@@ -3748,6 +3758,373 @@
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   }
 
+  function formatBytesSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function triggerJsonDownload(obj, fileName) {
+    const jsonStr = JSON.stringify(obj, null, 2);
+    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function syncBackupWeekdayVisibility() {
+    const freqEl = document.getElementById('backup-frequency');
+    const wrap = document.getElementById('backup-weekday-wrap');
+    if (freqEl && wrap) {
+      wrap.style.display = freqEl.value === 'weekly' ? '' : 'none';
+    }
+  }
+
+  function renderAdminBackupPanel() {
+    const statusBox = document.getElementById('backup-status-box');
+    const listEl = document.getElementById('admin-backup-list');
+    if (!statusBox || !listEl) return;
+
+    if (!state.adminBackupLoaded) {
+      statusBox.className = 'status-box warn';
+      statusBox.textContent = '正在讀取 Google Drive 備份狀態與排程設定…';
+      listEl.innerHTML = '<div class="field-hint">正在載入 Google Drive 備份清單…</div>';
+      return;
+    }
+
+    const st = state.adminBackupStatus;
+    if (!st || st._error) {
+      statusBox.className = 'status-box warn';
+      statusBox.textContent = `無法讀取備份狀態：${st?._error || '未知錯誤'}（請確認已部署包含完整備份功能嘅新版 Code.gs）`;
+      listEl.innerHTML = '<div class="field-hint">尚未連接支援完整備份嘅後端版本。</div>';
+      return;
+    }
+
+    const cfg = st.config || {};
+    const folder = st.folder;
+
+    const folderInput = document.getElementById('backup-folder-id');
+    const autoCheck = document.getElementById('backup-auto-enabled');
+    const freqSel = document.getElementById('backup-frequency');
+    const weekdaySel = document.getElementById('backup-weekday');
+    const hourSel = document.getElementById('backup-hour');
+    const retentionSel = document.getElementById('backup-retention');
+    const sheetCheck = document.getElementById('backup-include-sheet');
+
+    if (folderInput && document.activeElement !== folderInput) folderInput.value = cfg.folderId || '';
+    if (autoCheck) autoCheck.checked = Boolean(cfg.autoEnabled);
+    if (freqSel) freqSel.value = cfg.frequency === 'weekly' ? 'weekly' : 'daily';
+    if (weekdaySel) weekdaySel.value = cfg.weekday || 'SUNDAY';
+    if (hourSel) hourSel.value = String(Number.isFinite(Number(cfg.hour)) ? Number(cfg.hour) : 3);
+    if (retentionSel) retentionSel.value = String(Number.isFinite(Number(cfg.retention)) ? Number(cfg.retention) : 14);
+    if (sheetCheck) sheetCheck.checked = cfg.includeSheetCopy !== false;
+    syncBackupWeekdayVisibility();
+
+    const dayLabelMap = {
+      MONDAY: '星期一',
+      TUESDAY: '星期二',
+      WEDNESDAY: '星期三',
+      THURSDAY: '星期四',
+      FRIDAY: '星期五',
+      SATURDAY: '星期六',
+      SUNDAY: '星期日'
+    };
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const schedText = cfg.autoEnabled
+      ? (st.triggerActive
+          ? `✅ 已啟用自動備份（${cfg.frequency === 'weekly' ? `每週${dayLabelMap[cfg.weekday] || '星期日'}` : '每日'} ${pad2(cfg.hour ?? 3)}:00）`
+          : '⚠️ 已勾選自動備份，但排程觸發器未啟動（請再按「儲存備份與自動排程設定」）')
+      : '⏸️ 自動排程未啟用（可於下方勾選啟用每日／每週自動備份）';
+
+    const folderHtml = folder
+      ? `目標資料夾：<a href="${escapeHtml(folder.url)}" target="_blank" rel="noopener noreferrer" style="color:var(--brand-primary); font-weight:700;">📁 ${escapeHtml(folder.name)} ↗</a>`
+      : (st.folderError ? `⚠️ ${escapeHtml(st.folderError)}` : '目標資料夾：LunchSplit_Backups（自動建立）');
+
+    const lastText = cfg.lastAt
+      ? `上次備份：${escapeHtml(formatAuditTimestamp(cfg.lastAt))}${cfg.lastSummary ? `（${escapeHtml(cfg.lastSummary)}）` : ''}${cfg.lastStatus && cfg.lastStatus !== 'OK' ? ` · 狀態：${escapeHtml(cfg.lastStatus)}` : ''}`
+      : '上次備份：尚未有雲端備份紀錄';
+
+    statusBox.className = st.folderError || (cfg.lastStatus && cfg.lastStatus.startsWith('ERR')) ? 'status-box warn' : 'status-box ok';
+    statusBox.innerHTML = `
+      <div style="display:flex; flex-direction:column; gap:4px;">
+        <div>${folderHtml}</div>
+        <div>${escapeHtml(schedText)}</div>
+        <div style="font-size:12px; opacity:0.9;">${lastText}</div>
+      </div>
+    `;
+
+    const backups = Array.isArray(st.backups) ? st.backups : [];
+    if (backups.length === 0) {
+      listEl.innerHTML = '<div class="field-hint">Google Drive 備份資料夾暫時未有 <code>.json</code> 備份檔，按上面「立即備份到 Google Drive」即可建立第一份。</div>';
+      return;
+    }
+
+    listEl.innerHTML = backups
+      .map((b) => {
+        const badge = b.isPreRestore
+          ? '<span class="audit-status-pill warn">還原前安全快照</span>'
+          : '<span class="audit-status-pill ok">完整備份</span>';
+        return `
+          <div class="backup-history-item ${b.isPreRestore ? 'is-prerestore' : ''}">
+            <div class="backup-history-meta">
+              <div class="backup-history-name">
+                ${badge}
+                <span>${escapeHtml(b.name)}</span>
+              </div>
+              <div class="backup-history-sub">
+                ${escapeHtml(formatAuditTimestamp(b.updatedAt))} · ${escapeHtml(formatBytesSize(b.sizeBytes))}
+              </div>
+            </div>
+            <div class="backup-history-actions">
+              <a class="btn btn-sm btn-secondary" href="${escapeHtml(b.url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">開啟 ↗</a>
+              <button class="btn btn-sm btn-outline" type="button" data-backup-restore-id="${escapeHtml(b.fileId)}" data-backup-name="${escapeHtml(b.name)}">🔄 一鍵還原</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+  }
+
+  async function loadAdminBackupStatus(silent = true) {
+    if (!state.currentUser || state.currentUser.role !== 'admin' || !isCloudConfigured()) return;
+    try {
+      const res = await gasPost('adminGetBackupStatus');
+      state.adminBackupStatus = res.data || null;
+      state.adminBackupLoaded = true;
+      renderAdminBackupPanel();
+      if (!silent) showToast('已更新 Google Drive 備份狀態與歷史清單');
+    } catch (err) {
+      state.adminBackupStatus = { _error: err.message };
+      state.adminBackupLoaded = true;
+      renderAdminBackupPanel();
+      if (!silent) showToast(`讀取備份狀態失敗：${err.message}`, 4000);
+    }
+  }
+
+  async function handleSaveBackupSettings() {
+    if (!state.currentUser || state.currentUser.role !== 'admin' || !isCloudConfigured()) {
+      showToast('只有已連接雲端嘅管理員可以設定自動備份');
+      return;
+    }
+    const btn = document.getElementById('btn-save-backup-settings');
+    const origText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '儲存並設定排程中…';
+    }
+    try {
+      const res = await gasPost('adminSaveBackupSettings', {
+        folderId: document.getElementById('backup-folder-id')?.value.trim() || '',
+        autoEnabled: Boolean(document.getElementById('backup-auto-enabled')?.checked),
+        frequency: document.getElementById('backup-frequency')?.value || 'daily',
+        weekday: document.getElementById('backup-weekday')?.value || 'SUNDAY',
+        hour: Number(document.getElementById('backup-hour')?.value ?? 3),
+        retention: Number(document.getElementById('backup-retention')?.value ?? 14),
+        includeSheetCopy: Boolean(document.getElementById('backup-include-sheet')?.checked)
+      });
+      await loadAdminBackupStatus(true);
+      if (res.data?.triggerWarning) {
+        showToast(res.data.triggerWarning, 6000);
+      } else {
+        showToast('已儲存 Google Drive 備份與自動排程設定！', 3500);
+      }
+    } catch (err) {
+      showToast(`儲存備份設定失敗：${err.message}`, 4500);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+  }
+
+  async function handleRunDriveBackupNow() {
+    if (!state.currentUser || state.currentUser.role !== 'admin' || !isCloudConfigured()) {
+      showToast('只有已連接雲端嘅管理員可以執行 Google Drive 完整備份');
+      return;
+    }
+    const btn = document.getElementById('btn-backup-drive-now');
+    const origText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '正在備份到 Google Drive…';
+    }
+    try {
+      const folderInputVal = document.getElementById('backup-folder-id')?.value.trim() || '';
+      const payload = folderInputVal ? { folderId: folderInputVal } : {};
+      const res = await gasPost('adminRunBackup', payload);
+      const d = res.data || {};
+      showToast(`✅ 雲端備份完成：${d.fileName || '已建立'}（${d.summary || ''}）`, 5000);
+      await loadAdminBackupStatus(true);
+      if (state.adminAuditLogsLoaded) loadAdminAuditLogs(true);
+    } catch (err) {
+      showToast(`Google Drive 備份失敗：${err.message}`, 4500);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+  }
+
+  async function handleDownloadFullBackupLocal() {
+    if (!state.currentUser || state.currentUser.role !== 'admin' || !isCloudConfigured()) {
+      showToast('請先以管理員帳號連接雲端後端');
+      return;
+    }
+    const btn = document.getElementById('btn-backup-download-local');
+    const origText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '正在打包完整備份…';
+    }
+    try {
+      const res = await gasPost('adminExportBackupJson');
+      const fileName = res.data?.fileName || `LunchSplit_Backup_${getTodayString().replace(/-/g, '')}.json`;
+      const backupObj = res.data?.backup;
+      if (!backupObj) throw new Error('後端未回傳備份內容');
+      triggerJsonDownload(backupObj, fileName);
+      showToast(`📥 已下載完整系統備份：${fileName}`, 4000);
+    } catch (err) {
+      showToast(`下載完整備份失敗：${err.message}`, 4500);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+  }
+
+  async function handleRestoreFromDriveFile(fileId, fileName) {
+    if (!fileId) return;
+    const confirmed = window.confirm(
+      `確定要從 Google Drive 備份檔「${fileName}」執行一鍵還原？\n\n` +
+      `• 系統會覆寫整個 Google Sheet（所有帳號、賬單、分賬、同事、評分及稽核日誌）。\n` +
+      `• 還原前會自動先喺 Google Drive 建立一份 PreRestore 安全快照，隨時可以反悔還原返去。`
+    );
+    if (!confirmed) return;
+
+    setSyncIndicator('syncing', '正在還原…');
+    try {
+      const res = await gasPost('adminRestoreFromDrive', { fileId });
+      const d = res.data || {};
+      showToast(`🔄 一鍵還原成功！${d.summary || ''}`, 5000);
+      await syncPullFromCloud(true);
+      await loadAdminBackupStatus(true);
+      if (state.adminUsersLoaded) loadAdminUsers(true);
+      if (state.adminAuditLogsLoaded) loadAdminAuditLogs(true);
+    } catch (err) {
+      setSyncIndicator('err', '還原失敗');
+      showToast(`一鍵還原失敗：${err.message}`, 5000);
+    }
+  }
+
+  async function handleUploadRestoreJsonFile(file) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (parsed.format !== 'LunchSplitFullBackup' || !parsed.sheets) {
+        showToast('此檔案唔係「完整系統備份檔」（LunchSplitFullBackup）。如果你係個人本機備份，請用下方「個人本機備份與還原」匯入。', 5500);
+        return;
+      }
+      const c = parsed.counts || {};
+      const exportedLabel = formatAuditTimestamp(parsed.exportedAt);
+      const confirmed = window.confirm(
+        `確定要上傳並還原呢份完整備份？\n\n` +
+        `檔案：${file.name}\n` +
+        `備份時間：${exportedLabel}\n` +
+        `內容：賬單 ${c.Bills ?? '?'} 筆 · 明細 ${c.Items ?? '?'} · 分賬 ${c.Splits ?? '?'} · 同事 ${c.Colleagues ?? '?'} · 帳號 ${c.Users ?? '?'}\n\n` +
+        `還原前系統會自動喺 Google Drive 先建立一份 PreRestore 安全快照。`
+      );
+      if (!confirmed) return;
+
+      setSyncIndicator('syncing', '正在上傳還原…');
+      const res = await gasPost('adminRestoreFromJson', {
+        fileName: file.name,
+        backup: parsed
+      });
+      const d = res.data || {};
+      showToast(`🔄 本機備份一鍵還原成功！${d.summary || ''}`, 5000);
+      await syncPullFromCloud(true);
+      await loadAdminBackupStatus(true);
+      if (state.adminUsersLoaded) loadAdminUsers(true);
+      if (state.adminAuditLogsLoaded) loadAdminAuditLogs(true);
+    } catch (err) {
+      setSyncIndicator('err', '還原失敗');
+      showToast(`上傳還原失敗：${err.message}`, 5000);
+    }
+  }
+
+  function handlePersonalBackupExport() {
+    const uname = state.currentUser?.username || 'local';
+    const payload = {
+      format: 'LunchSplitPersonalBackup',
+      version: '1.0',
+      exportedAt: new Date().toISOString(),
+      username: uname,
+      profile: {
+        myName: state.settings.myName || '我',
+        gender: state.settings.gender || 'male',
+        paymentNote: state.settings.paymentNote || ''
+      },
+      colleagues: Array.isArray(state.colleagues) ? state.colleagues : [],
+      bills: Array.isArray(state.bills) ? state.bills : []
+    };
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+    const fileName = `LunchSplit_Personal_${uname}_${stamp}.json`;
+    triggerJsonDownload(payload, fileName);
+    showToast(`📥 已下載個人備份：${fileName}（共 ${payload.bills.length} 筆賬單）`, 4000);
+  }
+
+  async function handlePersonalBackupImport(file) {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (parsed.format === 'LunchSplitFullBackup') {
+        showToast('呢個係管理員「完整系統備份檔」，請喺上方管理員備份區按「上傳備份檔一鍵還原」。', 5000);
+        return;
+      }
+      if (parsed.format !== 'LunchSplitPersonalBackup' || !Array.isArray(parsed.bills)) {
+        showToast('備份檔格式無效，請揀選由本 App 匯出嘅個人備份 .json 檔。', 4500);
+        return;
+      }
+
+      const ok = window.confirm(
+        `確定匯入呢份個人備份？\n\n` +
+        `檔案：${file.name}\n` +
+        `備份時間：${formatAuditTimestamp(parsed.exportedAt)}\n` +
+        `包含：${parsed.bills.length} 筆賬單、${(parsed.colleagues || []).length} 位同事\n\n` +
+        `注意：此操作會更新此裝置嘅本機快取；如要還原雲端 Google Sheets 全部資料，請使用上方管理員「一鍵還原」。`
+      );
+      if (!ok) return;
+
+      state.bills = parsed.bills;
+      if (Array.isArray(parsed.colleagues)) {
+        state.colleagues = parsed.colleagues;
+        saveColleaguesLocal();
+      }
+      if (parsed.profile) {
+        if (parsed.profile.myName) state.settings.myName = parsed.profile.myName;
+        if (parsed.profile.gender) state.settings.gender = parsed.profile.gender;
+        if (typeof parsed.profile.paymentNote === 'string') state.settings.paymentNote = parsed.profile.paymentNote;
+        saveSettingsLocal();
+      }
+      saveBillsLocal();
+      renderAll();
+      showToast(`✅ 已匯入個人本機備份（${state.bills.length} 筆賬單）！`, 4000);
+    } catch (err) {
+      showToast(`匯入個人備份失敗：${err.message}`, 4500);
+    }
+  }
+
   function renderAdminAuditLogs() {
     const listEl = document.getElementById('admin-audit-list');
     if (!listEl) return;
@@ -3768,7 +4145,13 @@
       adminUpdateUser: '修改帳號',
       saveBill: '儲存賬單',
       deleteBill: '刪除賬單',
-      submitPublicRatings: '公開評分'
+      submitPublicRatings: '公開評分',
+      adminRunBackup: '手動雲端備份',
+      autoBackup: '定時自動備份',
+      preRestoreBackup: '還原前安全快照',
+      adminExportBackup: '下載完整備份',
+      adminSaveBackupSettings: '更新備份排程',
+      adminRestoreBackup: '一鍵還原備份'
     };
 
     listEl.innerHTML = state.adminAuditLogs
@@ -3824,6 +4207,7 @@
     });
     if (viewName === 'settings' && state.currentUser?.role === 'admin') {
       if (!state.adminUsersLoaded) loadAdminUsers(true);
+      if (!state.adminBackupLoaded) loadAdminBackupStatus(true);
       if (!state.adminAuditLogsLoaded) loadAdminAuditLogs(true);
     }
     window.scrollTo({ top: 0, behavior: 'instant' });
@@ -4199,6 +4583,39 @@
 
     document.getElementById('btn-change-password')?.addEventListener('click', handleChangePassword);
     document.getElementById('btn-admin-refresh-users')?.addEventListener('click', () => loadAdminUsers(false));
+    document.getElementById('btn-admin-refresh-backup')?.addEventListener('click', () => loadAdminBackupStatus(false));
+    document.getElementById('btn-backup-drive-now')?.addEventListener('click', handleRunDriveBackupNow);
+    document.getElementById('btn-backup-download-local')?.addEventListener('click', handleDownloadFullBackupLocal);
+    document.getElementById('btn-save-backup-settings')?.addEventListener('click', handleSaveBackupSettings);
+    document.getElementById('backup-frequency')?.addEventListener('change', syncBackupWeekdayVisibility);
+    document.getElementById('btn-backup-upload-restore')?.addEventListener('click', () => {
+      const inp = document.getElementById('backup-restore-file-input');
+      if (inp) {
+        inp.value = '';
+        inp.click();
+      }
+    });
+    document.getElementById('backup-restore-file-input')?.addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) handleUploadRestoreJsonFile(file);
+    });
+    document.getElementById('admin-backup-list')?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-backup-restore-id]');
+      if (!btn) return;
+      handleRestoreFromDriveFile(btn.dataset.backupRestoreId, btn.dataset.backupName || '');
+    });
+    document.getElementById('btn-personal-backup-export')?.addEventListener('click', handlePersonalBackupExport);
+    document.getElementById('btn-personal-backup-import')?.addEventListener('click', () => {
+      const inp = document.getElementById('personal-backup-file-input');
+      if (inp) {
+        inp.value = '';
+        inp.click();
+      }
+    });
+    document.getElementById('personal-backup-file-input')?.addEventListener('change', (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (file) handlePersonalBackupImport(file);
+    });
     document.getElementById('btn-admin-refresh-audit')?.addEventListener('click', () => loadAdminAuditLogs(false));
     document.getElementById('admin-audit-filter')?.addEventListener('change', () => loadAdminAuditLogs(true));
     document.getElementById('btn-admin-create-user')?.addEventListener('click', handleAdminCreateUser);
@@ -4523,6 +4940,8 @@
     state.adminUsersLoaded = false;
     state.adminAuditLogs = [];
     state.adminAuditLogsLoaded = false;
+    state.adminBackupStatus = null;
+    state.adminBackupLoaded = false;
     state.expandedDebtPeople.clear();
     state.expandedHistoryBills.clear();
     state.expandedReportBills.clear();
@@ -4620,6 +5039,8 @@
       state.adminUsersLoaded = false;
       state.adminAuditLogs = [];
       state.adminAuditLogsLoaded = false;
+      state.adminBackupStatus = null;
+      state.adminBackupLoaded = false;
       state.draft = createEmptyDraft(state.settings.myName);
 
       saveSettingsLocal();

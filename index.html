@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=20261217" />
+  <link rel="stylesheet" href="./styles.css?v=20261221" />
 </head>
 <body class="is-locked">
   <!-- ==================== Public Shared Roulette Wheel Screen (?wheel=...) ==================== -->
@@ -789,6 +789,114 @@
             </p>
           </div>
 
+          <!-- Admin-Only Full Backup & One-Click Restore (Google Drive / Computer / Phone) -->
+          <div id="admin-backup-card" class="card" style="display:none; grid-column: 1 / -1;">
+            <div class="section-heading" style="flex-wrap:wrap; gap:8px;">
+              <h3 class="section-title">💾 管理員・完整系統備份與一鍵還原（Google Drive / 電腦 / 手機）</h3>
+              <button id="btn-admin-refresh-backup" class="btn btn-sm btn-secondary" type="button">重新整理</button>
+            </div>
+            <p class="field-hint" style="margin-top:-6px; margin-bottom:12px;">
+              完整備份包含全部 7 個工作表（所有帳號、賬單、菜式明細、分賬收款、同事名單、評分及稽核日誌）。支援手動或定時自動備份到指定 Google Drive 資料夾，亦可以直接下載到電腦／手機，或隨時一鍵還原。
+            </p>
+
+            <div id="backup-status-box" class="status-box warn" style="margin-bottom:12px;">
+              正在讀取備份狀態…
+            </div>
+
+            <div class="backup-action-grid">
+              <button id="btn-backup-drive-now" class="btn btn-primary" type="button">☁️ 立即備份到 Google Drive</button>
+              <button id="btn-backup-download-local" class="btn btn-secondary" type="button">📥 下載完整備份到電腦 / 手機 (.json)</button>
+              <button id="btn-backup-upload-restore" class="btn btn-outline" type="button">📤 上傳備份檔一鍵還原 (.json)</button>
+              <input id="backup-restore-file-input" type="file" accept=".json,application/json" style="display:none;" />
+            </div>
+
+            <div class="backup-config-panel">
+              <div class="backup-subhead">⚙️ 自動備份與指定 Google Drive 資料夾設定</div>
+              <div class="form-grid" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); align-items:end;">
+                <div class="field" style="grid-column: 1 / -1;">
+                  <label for="backup-folder-id">指定 Google Drive 備份資料夾 ID 或完整網址（留空則自動存到「LunchSplit_Backups」）</label>
+                  <input id="backup-folder-id" class="input" type="text" placeholder="貼入 Google Drive 資料夾網址或 Folder ID，例如：15W4M7gVjxP8ZIjmQF-..." spellcheck="false" />
+                </div>
+
+                <div class="field">
+                  <label class="backup-check-row" for="backup-auto-enabled">
+                    <input id="backup-auto-enabled" type="checkbox" />
+                    <span>啟用全自動定時備份（背景自動執行）</span>
+                  </label>
+                </div>
+
+                <div class="field">
+                  <label for="backup-frequency">自動備份頻率</label>
+                  <select id="backup-frequency" class="select">
+                    <option value="daily">每日自動備份</option>
+                    <option value="weekly">每週自動備份</option>
+                  </select>
+                </div>
+
+                <div id="backup-weekday-wrap" class="field" style="display:none;">
+                  <label for="backup-weekday">每週執行星期</label>
+                  <select id="backup-weekday" class="select">
+                    <option value="SUNDAY">逢星期日</option>
+                    <option value="MONDAY">逢星期一</option>
+                    <option value="TUESDAY">逢星期二</option>
+                    <option value="WEDNESDAY">逢星期三</option>
+                    <option value="THURSDAY">逢星期四</option>
+                    <option value="FRIDAY">逢星期五</option>
+                    <option value="SATURDAY">逢星期六</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="backup-hour">執行時間（伺服器時區）</label>
+                  <select id="backup-hour" class="select">
+                    <option value="0">00:00 – 01:00</option>
+                    <option value="1">01:00 – 02:00</option>
+                    <option value="2">02:00 – 03:00</option>
+                    <option value="3" selected>03:00 – 04:00（推薦）</option>
+                    <option value="4">04:00 – 05:00</option>
+                    <option value="5">05:00 – 06:00</option>
+                    <option value="6">06:00 – 07:00</option>
+                    <option value="9">09:00 – 10:00</option>
+                    <option value="12">12:00 – 13:00</option>
+                    <option value="18">18:00 – 19:00</option>
+                    <option value="21">21:00 – 22:00</option>
+                    <option value="23">23:00 – 00:00</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="backup-retention">Google Drive 自動保留最新份數</label>
+                  <select id="backup-retention" class="select">
+                    <option value="7">保留最近 7 份</option>
+                    <option value="14" selected>保留最近 14 份（推薦）</option>
+                    <option value="30">保留最近 30 份</option>
+                    <option value="60">保留最近 60 份</option>
+                    <option value="0">全部保留（唔自動清理）</option>
+                  </select>
+                </div>
+
+                <div class="field" style="grid-column: 1 / -1;">
+                  <label class="backup-check-row" for="backup-include-sheet">
+                    <input id="backup-include-sheet" type="checkbox" checked />
+                    <span>備份到 Google Drive 時，同時複製一份 Google Sheet 原生試算表副本（方便直接打開查閱）</span>
+                  </label>
+                </div>
+
+                <div style="grid-column: 1 / -1; display:flex; gap:8px; flex-wrap:wrap;">
+                  <button id="btn-save-backup-settings" class="btn btn-primary" type="button">儲存備份與自動排程設定</button>
+                </div>
+              </div>
+            </div>
+
+            <div style="margin-top:14px;">
+              <div class="backup-subhead">🕒 Google Drive 雲端備份紀錄（點擊即可一鍵還原）</div>
+              <p class="field-hint" style="margin-top:0; margin-bottom:8px;">
+                🛡️ 安全保護：每次執行一鍵還原前，系統會自動喺 Google Drive 先建立一份 <code>PreRestore</code> 安全快照，確保就算還原錯版本都可以隨時回復！
+              </p>
+              <div id="admin-backup-list" class="backup-history-list"></div>
+            </div>
+          </div>
+
           <!-- Admin-Only Security Audit Log -->
           <div id="admin-audit-card" class="card" style="display:none; grid-column: 1 / -1;">
             <div class="section-heading" style="flex-wrap:wrap; gap:8px;">
@@ -802,9 +910,24 @@
               </div>
             </div>
             <p class="field-hint" style="margin-top:-6px; margin-bottom:12px;">
-              即時顯示登入成功／失敗、鎖定、開戶／停用／重設密碼、新增／刪除賬單及公開評分紀錄（完整歷史保存於 Google Sheet <code>AuditLog</code> 分頁）。
+              即時顯示登入成功／失敗、鎖定、開戶／停用／重設密碼、新增／刪除賬單、備份／還原及公開評分紀錄（完整歷史保存於 Google Sheet <code>AuditLog</code> 分頁）。
             </p>
             <div id="admin-audit-list" class="audit-log-list"></div>
+          </div>
+
+          <!-- Personal Local Backup & Restore (All Users / Offline Mode) -->
+          <div id="personal-backup-card" class="card">
+            <div class="section-heading">
+              <h3 class="section-title">📦 個人本機備份與還原（電腦 / 手機）</h3>
+            </div>
+            <p class="field-hint" style="margin-top:-6px; margin-bottom:12px;">
+              將你目前帳號嘅賬單、同事名單同個人稱呼設定匯出成 <code>.json</code> 存落手機或電腦（唔會包含 API Key 或密碼）；亦可匯入本機備份檔快速還原。
+            </p>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button id="btn-personal-backup-export" class="btn btn-secondary" type="button" style="flex:1;">📥 下載個人備份 (.json)</button>
+              <button id="btn-personal-backup-import" class="btn btn-outline" type="button" style="flex:1;">📤 匯入個人備份</button>
+              <input id="personal-backup-file-input" type="file" accept=".json,application/json" style="display:none;" />
+            </div>
           </div>
 
           <!-- AI Vision OCR Settings (OpenRouter / Gemini / Custom) -->
@@ -982,7 +1105,7 @@
   <!-- ==================== Toast Notification ==================== -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="./config.js?v=20261217"></script>
-  <script src="./app.js?v=20261217"></script>
+  <script src="./config.js?v=20261221"></script>
+  <script src="./app.js?v=20261221"></script>
 </body>
 </html>

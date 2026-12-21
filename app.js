@@ -1207,8 +1207,12 @@
   function normalizePayMeUrl(raw) {
     const s = String(raw || '').trim();
     if (!s) return '';
-    if (/^https?:\/\//i.test(s)) return s;
-    if (/^payme\.hsbc/i.test(s)) return `https://${s}`;
+    // 支援直接貼上 PayMe App 分享嘅整段文字（例如「撳呢度 PayMe 畀我 https://payme.hsbc/xxxx」）
+    const urlMatch = s.match(/https?:\/\/[^\s"'<>）)】，,。！!？?]+/i);
+    if (urlMatch) return urlMatch[0];
+    const bareMatch = s.match(/payme\.hsbc\/[^\s"'<>）)】，,。！!？?]+/i);
+    if (bareMatch) return `https://${bareMatch[0]}`;
+    if (/^payme\.hsbc/i.test(s)) return `https://${s.split(/\s+/)[0]}`;
     return '';
   }
 
@@ -1650,6 +1654,40 @@
     return Boolean(payme || hasFps);
   }
 
+  function extractGasScriptId(gasUrl) {
+    const m = String(gasUrl || '').trim().match(/\/macros\/s\/([^/?#]+)\/exec/i);
+    return m ? m[1] : '';
+  }
+
+  function buildGasUrlFromScriptId(scriptId) {
+    const clean = String(scriptId || '').trim().replace(/[^A-Za-z0-9_-]/g, '');
+    return clean ? `https://script.google.com/macros/s/${clean}/exec` : '';
+  }
+
+  function buildHubPayloadObject(colleagueName, targetMeals, total) {
+    const paymeLink = state.settings.includePayLink ? normalizePayMeUrl(state.settings.paymeLink) : '';
+    const hasFps = state.settings.includePayLink && Boolean(state.settings.fpsType && String(state.settings.fpsValue || '').trim());
+    return {
+      payeeName: (state.settings.fpsPayeeName || state.settings.myName || '我').trim().slice(0, 30),
+      colleagueName: String(colleagueName || '').trim().slice(0, 30),
+      amount: round2(Number(total) || 0),
+      paymeLink,
+      fpsType: hasFps ? String(state.settings.fpsType) : '',
+      fpsValue: hasFps ? String(state.settings.fpsValue).trim() : '',
+      fpsBankCode: hasFps && state.settings.fpsType !== 'fps_id'
+        ? String(state.settings.fpsBankCode || '').replace(/[^\d]/g, '').slice(0, 3)
+        : '',
+      meals: (Array.isArray(targetMeals) ? targetMeals : []).slice(0, 12).map((m) => ({
+        billId: String(m.billId || '').trim(),
+        date: String(m.date || '').slice(0, 10),
+        restaurantName: String(m.restaurantName || '餐廳').trim().slice(0, 40),
+        amount: round2(Number(m.finalAmount) || 0),
+        receiptUrl: /^https?:\/\//i.test(String(m.receiptUrl || '').trim()) ? String(m.receiptUrl).trim() : ''
+      })),
+      note: String(state.settings.paymentNote || '').trim().slice(0, 140)
+    };
+  }
+
   function encodePayShareData(data) {
     const payload = {
       n: String(data.payeeName || '').trim().slice(0, 30),
@@ -1669,7 +1707,8 @@
       payload.m = data.meals.slice(0, 8).map((m) => [
         String(m.date || '').slice(0, 10),
         String(m.restaurantName || '餐廳').trim().slice(0, 30),
-        round2(Number(m.finalAmount) || 0)
+        round2(Number(m.finalAmount ?? m.amount) || 0),
+        /^https?:\/\//i.test(String(m.receiptUrl || '').trim()) ? String(m.receiptUrl).trim() : ''
       ]);
     }
     if (data.note && String(data.note).trim()) {
@@ -1699,7 +1738,13 @@
       const meals = Array.isArray(obj.m)
         ? obj.m
             .filter((row) => Array.isArray(row) && row.length >= 3)
-            .map((row) => ({ date: String(row[0] || ''), restaurantName: String(row[1] || ''), amount: round2(Number(row[2]) || 0) }))
+            .map((row) => ({
+              billId: '',
+              date: String(row[0] || ''),
+              restaurantName: String(row[1] || ''),
+              amount: round2(Number(row[2]) || 0),
+              receiptUrl: /^https?:\/\//i.test(String(row[3] || '').trim()) ? String(row[3]).trim() : ''
+            }))
         : [];
       return {
         payeeName: String(obj.n || '').trim() || '飯腳',
@@ -1736,22 +1781,43 @@
     return `${base}?pay=${token}`;
   }
 
-  function initPublicPayMode(encoded) {
-    document.body.classList.remove('is-locked');
-    document.body.classList.add('is-public-pay');
-
+  function renderPublicPayHub(rawData, gasUrl = '') {
     const errBox = document.getElementById('public-pay-error');
     const contentBox = document.getElementById('public-pay-content');
-    const decoded = decodePayShareData(encoded);
+    const loadingBox = document.getElementById('public-pay-loading');
+    if (loadingBox) loadingBox.style.display = 'none';
 
-    if (!decoded) {
+    if (!rawData || typeof rawData !== 'object') {
       if (contentBox) contentBox.style.display = 'none';
       if (errBox) {
-        errBox.textContent = '付款頁連結無效或已損毀，請聯絡收款人重新發送。';
+        errBox.textContent = '專屬頁連結無效、已過期或已損毀，請聯絡收款人重新發送。';
         errBox.classList.add('visible');
       }
       return;
     }
+
+    const decoded = {
+      payeeName: String(rawData.payeeName || '').trim() || '飯腳',
+      colleagueName: String(rawData.colleagueName || '').trim(),
+      amount: round2(Number(rawData.amount) || 0),
+      paymeLink: normalizePayMeUrl(rawData.paymeLink || ''),
+      fpsType: ['fps_id', 'mobile', 'email'].includes(rawData.fpsType) ? rawData.fpsType : '',
+      fpsValue: String(rawData.fpsValue || '').trim(),
+      fpsBankCode: String(rawData.fpsBankCode || '').replace(/[^\d]/g, '').slice(0, 3),
+      meals: Array.isArray(rawData.meals)
+        ? rawData.meals.map((m) => ({
+            billId: String(m.billId || '').trim(),
+            date: String(m.date || ''),
+            restaurantName: String(m.restaurantName || '餐廳'),
+            amount: round2(Number(m.amount ?? m.finalAmount) || 0),
+            receiptUrl: /^https?:\/\//i.test(String(m.receiptUrl || '').trim()) ? String(m.receiptUrl).trim() : ''
+          }))
+        : [],
+      note: String(rawData.note || '').trim()
+    };
+
+    if (contentBox) contentBox.style.display = 'block';
+    if (errBox) errBox.classList.remove('visible');
 
     const amtFixed = decoded.amount.toFixed(2);
     const greetEl = document.getElementById('public-pay-greeting');
@@ -1764,30 +1830,33 @@
     if (payeeEl) payeeEl.textContent = `收款人：${decoded.payeeName}`;
     if (copyAmtBtn) {
       copyAmtBtn.textContent = `📋 一鍵複製銀碼（${amtFixed}）`;
-      copyAmtBtn.addEventListener('click', async () => {
+      copyAmtBtn.onclick = async () => {
         const ok = await copyTextToClipboard(amtFixed);
         showToast(ok ? `已複製銀碼 ${amtFixed}！` : '無法複製，請手動輸入銀碼');
-      });
+      };
     }
 
     // PayMe Section
+    const paymeBox = document.getElementById('public-pay-payme-box');
     if (decoded.paymeLink) {
-      const paymeBox = document.getElementById('public-pay-payme-box');
       const openPaymeBtn = document.getElementById('btn-public-open-payme');
       if (paymeBox) paymeBox.style.display = 'block';
       if (openPaymeBtn) {
-        openPaymeBtn.addEventListener('click', async () => {
+        openPaymeBtn.onclick = async () => {
           await copyTextToClipboard(amtFixed);
           showToast(`已複製銀碼 ${amtFixed}，正在打開 PayMe…`, 3000);
           setTimeout(() => {
             window.location.href = decoded.paymeLink;
           }, 220);
-        });
+        };
       }
+    } else if (paymeBox) {
+      paymeBox.style.display = 'none';
     }
 
     // FPS Dynamic QR Section
-    if (decoded.fpsType && decoded.fpsValue) {
+    const fpsBox = document.getElementById('public-pay-fps-box');
+    if (decoded.fpsType && decoded.fpsValue && decoded.amount > 0) {
       const refDate = getTodayString().replace(/-/g, '');
       const fpsPayload = buildHkFpsQrPayload({
         fpsType: decoded.fpsType,
@@ -1798,7 +1867,6 @@
         refLabel: `LUNCH${refDate}`
       });
 
-      const fpsBox = document.getElementById('public-pay-fps-box');
       const qrCanvas = document.getElementById('public-pay-qr-canvas');
       const qrCaption = document.getElementById('public-pay-qr-caption');
       const fpsMeta = document.getElementById('public-pay-fps-meta');
@@ -1819,7 +1887,7 @@
           `;
         }
         if (saveQrBtn) {
-          saveQrBtn.addEventListener('click', () => {
+          saveQrBtn.onclick = () => {
             downloadFpsQrCardPng({
               payload: fpsPayload,
               amount: decoded.amount,
@@ -1827,45 +1895,247 @@
               colleagueName: decoded.colleagueName,
               fpsLabel: `${typeLabel}: ${displayVal} (${bankLabel})`
             });
-          });
+          };
         }
         if (copyFpsBtn) {
           const copyVal = decoded.fpsType === 'mobile' ? decoded.fpsValue.replace(/[^\d]/g, '').replace(/^852/, '') : decoded.fpsValue;
-          copyFpsBtn.addEventListener('click', async () => {
+          copyFpsBtn.onclick = async () => {
             const ok = await copyTextToClipboard(copyVal);
             showToast(ok ? `已複製 ${typeLabel}：${copyVal}` : '無法複製，請手動複製');
-          });
+          };
         }
       }
+    } else if (fpsBox) {
+      fpsBox.style.display = 'none';
     }
 
-    // Meals Breakdown
+    // Meals Breakdown + Receipt Icon Buttons
+    const mealsBox = document.getElementById('public-pay-meals-box');
+    const mealsList = document.getElementById('public-pay-meals-list');
     if (decoded.meals.length > 0) {
-      const mealsBox = document.getElementById('public-pay-meals-box');
-      const mealsList = document.getElementById('public-pay-meals-list');
       if (mealsBox) mealsBox.style.display = 'block';
       if (mealsList) {
         mealsList.innerHTML = decoded.meals
           .map((m) => `
             <div class="pay-meal-row">
               <span>${escapeHtml(m.date ? `${m.date} · ` : '')}${escapeHtml(m.restaurantName)}</span>
-              <strong>${formatMoney(m.amount)}</strong>
+              <span class="pay-meal-right">
+                ${m.receiptUrl ? `<a class="pay-meal-receipt-btn" href="${escapeHtml(m.receiptUrl)}" target="_blank" rel="noopener noreferrer">🧾 單據 ↗</a>` : ''}
+                <strong>${formatMoney(m.amount)}</strong>
+              </span>
             </div>
           `)
           .join('');
       }
+    } else if (mealsBox) {
+      mealsBox.style.display = 'none';
     }
 
-    if (decoded.note) {
-      const noteEl = document.getElementById('public-pay-note');
-      if (noteEl) {
-        noteEl.textContent = decoded.note;
-        noteEl.style.display = 'block';
+    // Embedded 1-5 Star Restaurant Rating Box (when gasUrl & billIds are available)
+    const rateBox = document.getElementById('public-pay-rate-box');
+    const rateList = document.getElementById('public-pay-rate-list');
+    const rateSubmitBtn = document.getElementById('btn-public-pay-submit-ratings');
+    const rateDoneEl = document.getElementById('public-pay-rate-done');
+    const rateableMeals = [];
+    const seenBillIds = new Set();
+    decoded.meals.forEach((m) => {
+      if (m.billId && !seenBillIds.has(m.billId)) {
+        seenBillIds.add(m.billId);
+        rateableMeals.push({
+          billId: m.billId,
+          date: m.date,
+          restaurantName: m.restaurantName,
+          rating: 0,
+          comment: ''
+        });
+      }
+    });
+
+    if (rateBox && rateList && rateSubmitBtn && gasUrl && decoded.colleagueName && rateableMeals.length > 0) {
+      rateBox.style.display = 'block';
+      if (rateDoneEl) rateDoneEl.style.display = 'none';
+      rateSubmitBtn.style.display = 'inline-flex';
+      rateSubmitBtn.disabled = false;
+      rateSubmitBtn.textContent = '⭐ 提交我嘅評分';
+
+      const renderEmbeddedRateCards = () => {
+        rateList.innerHTML = rateableMeals
+          .map((m, idx) => {
+            const starsHtml = [1, 2, 3, 4, 5]
+              .map((s) => `<button type="button" class="star-btn ${m.rating >= s ? 'filled' : ''}" data-hub-rate-idx="${idx}" data-star="${s}" aria-label="${s} 星">★</button>`)
+              .join('');
+            return `
+              <div class="rate-card" style="background:#ffffff; border:1px solid #fde68a; border-radius:12px; padding:10px 12px; margin-bottom:8px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                  <div>
+                    <div style="font-weight:800; font-size:14px;">${escapeHtml(m.restaurantName)}</div>
+                    <div style="font-size:12px; color:var(--ink-muted);">${escapeHtml(m.date)}</div>
+                  </div>
+                  <div class="star-picker" style="display:flex; gap:2px;">${starsHtml}</div>
+                </div>
+                <input
+                  type="text"
+                  class="input"
+                  style="min-height:36px; font-size:13px;"
+                  data-hub-rate-comment-idx="${idx}"
+                  placeholder="可選：留一句簡短食評（例如：好味 / 抵食）"
+                  value="${escapeHtml(m.comment)}"
+                />
+              </div>
+            `;
+          })
+          .join('');
+      };
+
+      renderEmbeddedRateCards();
+
+      rateList.onclick = (e) => {
+        const btn = e.target.closest('.star-btn[data-hub-rate-idx]');
+        if (!btn) return;
+        const idx = Number(btn.dataset.hubRateIdx);
+        const star = Number(btn.dataset.star);
+        if (isNaN(idx) || !rateableMeals[idx]) return;
+        rateableMeals[idx].rating = rateableMeals[idx].rating === star ? 0 : star;
+        renderEmbeddedRateCards();
+      };
+
+      rateList.oninput = (e) => {
+        const idxAttr = e.target.dataset.hubRateCommentIdx;
+        if (idxAttr === undefined) return;
+        const idx = Number(idxAttr);
+        if (rateableMeals[idx]) rateableMeals[idx].comment = e.target.value;
+      };
+
+      rateSubmitBtn.onclick = async () => {
+        const toSend = rateableMeals
+          .filter((m) => m.rating >= 1 && m.rating <= 5)
+          .map((m) => ({
+            billId: m.billId,
+            rating: m.rating,
+            comment: (m.comment || '').trim()
+          }));
+
+        if (toSend.length === 0) {
+          showToast('請至少幫一間餐廳撳 1 至 5 星再提交！');
+          return;
+        }
+
+        const origText = rateSubmitBtn.textContent;
+        rateSubmitBtn.disabled = true;
+        rateSubmitBtn.textContent = '正在提交評分…';
+        try {
+          const resp = await fetch(gasUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({
+              action: 'submitPublicRatings',
+              colleagueName: decoded.colleagueName,
+              ratings: toSend
+            }),
+            redirect: 'follow'
+          });
+          if (!resp.ok) throw new Error(`HTTP 錯誤 ${resp.status}`);
+          const text = await resp.text();
+          let json;
+          try {
+            json = JSON.parse(text);
+          } catch (e) {
+            throw new Error('後端未更新評分支援或部署權限有誤');
+          }
+          if (!json.ok) throw new Error(json.message || json.error || '提交失敗');
+
+          rateList.style.display = 'none';
+          rateSubmitBtn.style.display = 'none';
+          if (rateDoneEl) {
+            rateDoneEl.textContent = `✅ 多謝 ${decoded.colleagueName}！已記錄 ${json.data?.savedCount || toSend.length} 間餐廳評分。`;
+            rateDoneEl.style.display = 'block';
+          }
+          showToast('⭐ 評分已成功提交！');
+        } catch (err) {
+          showToast(`評分提交失敗：${err.message}`, 4000);
+          rateSubmitBtn.disabled = false;
+          rateSubmitBtn.textContent = origText;
+        }
+      };
+    } else if (rateBox) {
+      rateBox.style.display = 'none';
+    }
+
+    const noteEl = document.getElementById('public-pay-note');
+    if (decoded.note && noteEl) {
+      noteEl.textContent = decoded.note;
+      noteEl.style.display = 'block';
+    } else if (noteEl) {
+      noteEl.style.display = 'none';
+    }
+  }
+
+  function initPublicPayMode(encoded) {
+    document.body.classList.remove('is-locked');
+    document.body.classList.add('is-public-pay');
+    const decoded = decodePayShareData(encoded);
+    renderPublicPayHub(decoded, '');
+  }
+
+  async function initPublicShortLinkMode(code, scriptIdParam = '') {
+    document.body.classList.remove('is-locked');
+    document.body.classList.add('is-public-pay');
+
+    const errBox = document.getElementById('public-pay-error');
+    const contentBox = document.getElementById('public-pay-content');
+    const loadingBox = document.getElementById('public-pay-loading');
+    if (contentBox) contentBox.style.display = 'none';
+    if (errBox) errBox.classList.remove('visible');
+    if (loadingBox) loadingBox.style.display = 'block';
+
+    const gasUrl =
+      buildGasUrlFromScriptId(scriptIdParam) ||
+      String(DEFAULT_CFG.GAS_WEBAPP_URL || '').trim() ||
+      String(state.settings.gasUrl || '').trim();
+
+    if (!gasUrl) {
+      if (loadingBox) loadingBox.style.display = 'none';
+      if (errBox) {
+        errBox.textContent = '無法連接後端讀取短連結資料（缺少後端網址參數），請聯絡收款人重新發送。';
+        errBox.classList.add('visible');
+      }
+      return;
+    }
+
+    try {
+      const resp = await fetch(gasUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'getShortLink', code }),
+        redirect: 'follow'
+      });
+      if (!resp.ok) throw new Error(`HTTP 錯誤 ${resp.status}`);
+      const text = await resp.text();
+      let json;
+      try {
+        json = JSON.parse(text);
+      } catch (e) {
+        throw new Error('後端未更新短連結支援，請聯絡收款人更新 Apps Script');
+      }
+      if (!json.ok || !json.data || !json.data.payload) {
+        throw new Error(json.message || '找不到此短連結或連結已過期');
+      }
+      renderPublicPayHub(json.data.payload, gasUrl);
+    } catch (err) {
+      if (loadingBox) loadingBox.style.display = 'none';
+      if (errBox) {
+        errBox.textContent = `載入失敗：${err.message}`;
+        errBox.classList.add('visible');
       }
     }
   }
 
-  function buildWhatsAppMessage(personSummary, includePaid = false) {
+  function buildWhatsAppMessage(personSummary, includePaid = false, opts = {}) {
+    const includeHubLink = opts.includeHubLink !== undefined ? Boolean(opts.includeHubLink) : true;
+    const includeInlineReceipts = Boolean(opts.includeInlineReceipts);
+    const hubUrl = String(opts.hubUrl || '').trim();
+    const hubStatusNote = String(opts.hubStatusNote || '').trim();
+
     const targetMeals = includePaid
       ? personSummary.meals
       : personSummary.meals.filter((m) => !m.paid);
@@ -1886,7 +2156,7 @@
       if (m.discountShare > 0) adjParts.push(`折扣 -${formatMoney(m.discountShare)}`);
       const adjNote = adjParts.length > 0 ? `（${adjParts.join('，')}）` : '';
       lines.push(`→ 小計：${formatMoney(m.finalAmount)}${adjNote}`);
-      if (m.receiptUrl) {
+      if (m.receiptUrl && (includeInlineReceipts || (!includeHubLink && !hubUrl))) {
         lines.push(`🧾 單據：${m.receiptUrl}`);
       }
       lines.push('');
@@ -1894,27 +2164,51 @@
 
     lines.push(`💰 總共：${formatMoney(total)}`);
 
-    const payUrl = buildPublicPaymentUrl(personSummary.colleagueName, targetMeals, total);
-    if (payUrl) {
-      const hasPayme = Boolean(normalizePayMeUrl(state.settings.paymeLink));
-      const hasFps = Boolean(state.settings.fpsType && String(state.settings.fpsValue || '').trim());
-      const payLabel = hasPayme && hasFps
-        ? '💳 專屬付款頁（PayMe 連結 ＋ FPS 自動填銀碼 QR Code）：'
-        : (hasFps ? '💳 專屬付款頁（FPS 自動填銀碼 QR Code）：' : '💳 專屬付款頁（PayMe 快捷過數）：');
-      lines.push('');
-      lines.push(payLabel);
-      lines.push(payUrl);
-    }
+    if (includeHubLink) {
+      const hasPay = state.settings.includePayLink && hasPaymentMethodConfigured() && total > 0;
+      const hasReceipts = targetMeals.some((m) => Boolean(m.receiptUrl));
+      const hasRate = isCloudConfigured() && targetMeals.some((m) => Boolean(m.billId));
+      const features = [];
+      if (hasPay) features.push('PayMe/FPS過數');
+      if (hasReceipts) features.push('睇單據');
+      if (hasRate) features.push('餐廳評分');
+      const featText = features.length > 0 ? `（${features.join('・')}）` : '';
 
-    if (state.settings.paymentNote && state.settings.paymentNote.trim()) {
-      lines.push(state.settings.paymentNote.trim());
-    }
+      if (hubUrl) {
+        lines.push('');
+        lines.push(`🔗 專屬頁${featText}：`);
+        lines.push(hubUrl);
+      } else if (hubStatusNote) {
+        lines.push('');
+        lines.push(`🔗 專屬頁${featText}：${hubStatusNote}`);
+      }
 
-    const rateUrl = buildPublicRatingUrl(personSummary.colleagueName, targetMeals);
-    if (rateUrl) {
-      lines.push('');
-      lines.push(`⭐ 順手幫今次食過嘅餐廳評個分（1–5星），計埋大家平均分幫下次揀飯堂：`);
-      lines.push(rateUrl);
+      if (state.settings.paymentNote && state.settings.paymentNote.trim()) {
+        lines.push(state.settings.paymentNote.trim());
+      }
+    } else {
+      const payUrl = buildPublicPaymentUrl(personSummary.colleagueName, targetMeals, total);
+      if (payUrl) {
+        const hasPayme = Boolean(normalizePayMeUrl(state.settings.paymeLink));
+        const hasFps = Boolean(state.settings.fpsType && String(state.settings.fpsValue || '').trim());
+        const payLabel = hasPayme && hasFps
+          ? '💳 專屬付款頁（PayMe 連結 ＋ FPS 自動填銀碼 QR Code）：'
+          : (hasFps ? '💳 專屬付款頁（FPS 自動填銀碼 QR Code）：' : '💳 專屬付款頁（PayMe 快捷過數）：');
+        lines.push('');
+        lines.push(payLabel);
+        lines.push(payUrl);
+      }
+
+      if (state.settings.paymentNote && state.settings.paymentNote.trim()) {
+        lines.push(state.settings.paymentNote.trim());
+      }
+
+      const rateUrl = buildPublicRatingUrl(personSummary.colleagueName, targetMeals);
+      if (rateUrl) {
+        lines.push('');
+        lines.push(`⭐ 順手幫今次食過嘅餐廳評個分（1–5星），計埋大家平均分幫下次揀飯堂：`);
+        lines.push(rateUrl);
+      }
     }
 
     return lines.join('\n');
@@ -5034,6 +5328,75 @@
   }
 
   let currentWaQrContext = null;
+  let currentWaModalState = null;
+  let waShortLinkSeq = 0;
+
+  function refreshWhatsAppModalPreview(autoCopy = false, toastMsg = '') {
+    if (!currentWaModalState) return;
+    const { person, includePaid, total, shortUrl, fallbackUrl, shortLinkPending } = currentWaModalState;
+    const optHubEl = document.getElementById('wa-opt-hub-link');
+    const optReceiptEl = document.getElementById('wa-opt-inline-receipt');
+    const includeHubLink = optHubEl ? optHubEl.checked : true;
+    const includeInlineReceipts = optReceiptEl ? optReceiptEl.checked : false;
+
+    const effectiveHubUrl = shortUrl || fallbackUrl;
+    const hubStatusNote = includeHubLink && shortLinkPending && !effectiveHubUrl ? '（正在產生短連結…）' : '';
+
+    const msg = buildWhatsAppMessage(person, includePaid, {
+      includeHubLink,
+      includeInlineReceipts,
+      hubUrl: includeHubLink ? effectiveHubUrl : '',
+      hubStatusNote
+    });
+
+    state.currentWaMessage = msg;
+    document.getElementById('wa-message-preview').textContent = msg;
+    const waOpenEl = document.getElementById('btn-wa-open');
+    if (waOpenEl) waOpenEl.href = `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
+
+    const payTools = document.getElementById('wa-pay-tools');
+    const openPayEl = document.getElementById('btn-wa-open-pay-page');
+    const titleEl = document.getElementById('wa-pay-tools-title');
+    const subEl = document.getElementById('wa-pay-tools-sub');
+
+    if (payTools && (effectiveHubUrl || currentWaQrContext)) {
+      payTools.style.display = 'flex';
+      if (openPayEl) {
+        if (effectiveHubUrl) {
+          openPayEl.href = effectiveHubUrl;
+          openPayEl.style.display = 'inline-flex';
+        } else {
+          openPayEl.style.display = 'none';
+        }
+      }
+      if (titleEl) {
+        if (includeHubLink && shortUrl) {
+          titleEl.textContent = `🔗 已合併成一條短連結（${formatMoney(total)}）`;
+        } else if (includeHubLink && shortLinkPending) {
+          titleEl.textContent = `⏳ 正在產生三合一短連結（${formatMoney(total)}）…`;
+        } else {
+          titleEl.textContent = `💳 已附上專屬付款頁（${formatMoney(total)}）`;
+        }
+      }
+      if (subEl) {
+        if (includeHubLink && shortUrl) {
+          subEl.textContent = '已收起長連結！同事撳入短連結即可 PayMe / FPS 過數、睇單據同評分';
+        } else if (includeHubLink && currentWaModalState.shortLinkFailed) {
+          subEl.textContent = '後端尚未更新短連結功能，已自動改用離線付款頁連結（更新 Code.gs 後即自動變短連結）';
+        } else {
+          subEl.textContent = '同事撳入訊息連結即可用 PayMe / FPS 過數、睇單據同評分';
+        }
+      }
+    } else if (payTools) {
+      payTools.style.display = 'none';
+    }
+
+    if (autoCopy) {
+      copyTextToClipboard(msg).then((ok) => {
+        if (ok) showToast(toastMsg || `已複製 ${person.colleagueName} 嘅追數訊息！可直接貼上 WhatsApp`);
+      });
+    }
+  }
 
   function openWhatsAppModal(colleagueName) {
     const people = aggregateDebtsByColleague();
@@ -5043,71 +5406,97 @@
     const includePaid = person.unpaidCount === 0;
     const targetMeals = includePaid ? person.meals : person.meals.filter((m) => !m.paid);
     const total = round2(targetMeals.reduce((acc, m) => acc + m.finalAmount, 0));
-    const msg = buildWhatsAppMessage(person, includePaid);
-    state.currentWaMessage = msg;
 
     document.getElementById('wa-modal-title').textContent = `追數訊息：${colleagueName}`;
-    document.getElementById('wa-message-preview').textContent = msg;
-    const waOpenEl = document.getElementById('btn-wa-open');
-    waOpenEl.href = `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
 
-    // 專屬付款頁 & 即時 FPS 自動填銀碼 QR 預覽
-    const payTools = document.getElementById('wa-pay-tools');
+    // 即時 FPS 自動填銀碼 QR 預覽
     const qrWrap = document.getElementById('wa-modal-qr-wrap');
     const qrCanvas = document.getElementById('wa-modal-qr-canvas');
     const dlQrBtn = document.getElementById('btn-wa-download-qr');
-    const openPayEl = document.getElementById('btn-wa-open-pay-page');
-    const titleEl = document.getElementById('wa-pay-tools-title');
     currentWaQrContext = null;
 
-    const payUrl = buildPublicPaymentUrl(colleagueName, targetMeals, total);
-    if (payTools && payUrl) {
-      payTools.style.display = 'flex';
-      if (openPayEl) openPayEl.href = payUrl;
-      if (titleEl) titleEl.textContent = `💳 已附上專屬付款頁（${formatMoney(total)}）`;
-
-      const hasFps = Boolean(state.settings.fpsType && String(state.settings.fpsValue || '').trim());
-      if (hasFps) {
-        const payeeName = (state.settings.fpsPayeeName || state.settings.myName || '我').trim();
-        const refDate = getTodayString().replace(/-/g, '');
-        const fpsPayload = buildHkFpsQrPayload({
-          fpsType: state.settings.fpsType,
-          fpsValue: state.settings.fpsValue,
-          bankCode: state.settings.fpsBankCode,
+    const hasFps = Boolean(state.settings.includePayLink && state.settings.fpsType && String(state.settings.fpsValue || '').trim() && total > 0);
+    if (hasFps) {
+      const payeeName = (state.settings.fpsPayeeName || state.settings.myName || '我').trim();
+      const refDate = getTodayString().replace(/-/g, '');
+      const fpsPayload = buildHkFpsQrPayload({
+        fpsType: state.settings.fpsType,
+        fpsValue: state.settings.fpsValue,
+        bankCode: state.settings.fpsBankCode,
+        amount: total,
+        payeeName,
+        refLabel: `LUNCH${refDate}`
+      });
+      if (fpsPayload && renderQrToCanvas(qrCanvas, fpsPayload, 112)) {
+        if (qrWrap) qrWrap.style.display = 'block';
+        if (dlQrBtn) dlQrBtn.style.display = 'inline-flex';
+        const typeLabel = state.settings.fpsType === 'fps_id' ? 'FPS ID' : (state.settings.fpsType === 'mobile' ? 'FPS 手機' : 'FPS 電郵');
+        const bankLabel = state.settings.fpsBankCode ? (HK_FPS_BANK_NAMES[state.settings.fpsBankCode] || state.settings.fpsBankCode) : '轉數快';
+        currentWaQrContext = {
+          payload: fpsPayload,
           amount: total,
           payeeName,
-          refLabel: `LUNCH${refDate}`
-        });
-        if (fpsPayload && renderQrToCanvas(qrCanvas, fpsPayload, 112)) {
-          if (qrWrap) qrWrap.style.display = 'block';
-          if (dlQrBtn) dlQrBtn.style.display = 'inline-flex';
-          const typeLabel = state.settings.fpsType === 'fps_id' ? 'FPS ID' : (state.settings.fpsType === 'mobile' ? 'FPS 手機' : 'FPS 電郵');
-          const bankLabel = state.settings.fpsBankCode ? (HK_FPS_BANK_NAMES[state.settings.fpsBankCode] || state.settings.fpsBankCode) : '轉數快';
-          currentWaQrContext = {
-            payload: fpsPayload,
-            amount: total,
-            payeeName,
-            colleagueName,
-            fpsLabel: `${typeLabel}: ${state.settings.fpsValue} (${bankLabel})`
-          };
-        } else {
-          if (qrWrap) qrWrap.style.display = 'none';
-          if (dlQrBtn) dlQrBtn.style.display = 'none';
-        }
+          colleagueName,
+          fpsLabel: `${typeLabel}: ${state.settings.fpsValue} (${bankLabel})`
+        };
       } else {
         if (qrWrap) qrWrap.style.display = 'none';
         if (dlQrBtn) dlQrBtn.style.display = 'none';
       }
-    } else if (payTools) {
-      payTools.style.display = 'none';
+    } else {
+      if (qrWrap) qrWrap.style.display = 'none';
+      if (dlQrBtn) dlQrBtn.style.display = 'none';
     }
 
+    const fallbackUrl = buildPublicPaymentUrl(colleagueName, targetMeals, total) || buildPublicRatingUrl(colleagueName, targetMeals);
+    const seq = ++waShortLinkSeq;
+    const canCreateShort = isCloudConfigured() && (total > 0 || targetMeals.length > 0);
+
+    currentWaModalState = {
+      person,
+      includePaid,
+      targetMeals,
+      total,
+      shortUrl: '',
+      fallbackUrl,
+      shortLinkPending: canCreateShort,
+      shortLinkFailed: false,
+      seq
+    };
+
+    refreshWhatsAppModalPreview(!canCreateShort);
     document.getElementById('wa-modal').classList.add('open');
 
-    // 打開同時自動幫用戶複製一次，減少多餘步驟
-    copyTextToClipboard(msg).then((ok) => {
-      if (ok) showToast(`已複製 ${colleagueName} 嘅追數訊息！可直接貼上 WhatsApp`);
-    });
+    if (canCreateShort) {
+      const hubPayload = buildHubPayloadObject(colleagueName, targetMeals, total);
+      gasPost('createShortLink', { type: 'pay_hub', payload: hubPayload })
+        .then((res) => {
+          if (!currentWaModalState || currentWaModalState.seq !== seq) return;
+          const code = res && res.data && res.data.code ? String(res.data.code).trim() : '';
+          if (code) {
+            const base = `${window.location.origin}${window.location.pathname}`;
+            const defaultGas = String(DEFAULT_CFG.GAS_WEBAPP_URL || '').trim();
+            const currentGas = String(state.settings.gasUrl || '').trim();
+            const scriptId = extractGasScriptId(currentGas);
+            const shortUrl = (defaultGas && defaultGas === currentGas) || !scriptId
+              ? `${base}?s=${code}`
+              : `${base}?s=${code}&g=${scriptId}`;
+            currentWaModalState.shortUrl = shortUrl;
+            currentWaModalState.shortLinkPending = false;
+            refreshWhatsAppModalPreview(true, `🔗 已產生三合一短連結並複製 ${colleagueName} 嘅追數訊息！`);
+          } else {
+            currentWaModalState.shortLinkPending = false;
+            currentWaModalState.shortLinkFailed = true;
+            refreshWhatsAppModalPreview(true);
+          }
+        })
+        .catch(() => {
+          if (!currentWaModalState || currentWaModalState.seq !== seq) return;
+          currentWaModalState.shortLinkPending = false;
+          currentWaModalState.shortLinkFailed = true;
+          refreshWhatsAppModalPreview(true);
+        });
+    }
   }
 
   function closeModals() {
@@ -5792,6 +6181,12 @@
       const ok = await copyTextToClipboard(state.currentWaMessage);
       showToast(ok ? '已複製追數訊息！' : '複製失敗，請手動選取文字');
     });
+    document.getElementById('wa-opt-hub-link')?.addEventListener('change', () => {
+      refreshWhatsAppModalPreview(false);
+    });
+    document.getElementById('wa-opt-inline-receipt')?.addEventListener('change', () => {
+      refreshWhatsAppModalPreview(false);
+    });
 
     // Auth Lock Screen & Lock/Wipe Controls
     document.getElementById('btn-toggle-lock-url').addEventListener('click', () => {
@@ -6011,8 +6406,15 @@
   // ==================== Bootstrap ====================
 
   async function init() {
-    // 0. 若網址附帶 ?pay=... 參數，直接進入「專屬飯錢付款頁」（PayMe 連結 ＋ FPS 自動填銀碼 QR Code，免登入）
+    // 0a. 若網址附帶 ?s=... 短連結參數，直接進入「三合一專屬頁」（PayMe ＋ FPS QR ＋ 單據 ＋ 餐廳評分，免登入）
     const urlParams = new URLSearchParams(window.location.search);
+    const shortCodeParam = urlParams.get('s');
+    if (shortCodeParam) {
+      initPublicShortLinkMode(shortCodeParam, urlParams.get('g') || '');
+      return;
+    }
+
+    // 0b. 若網址附帶 ?pay=... 參數，直接進入「專屬飯錢付款頁」（PayMe 連結 ＋ FPS 自動填銀碼 QR Code，免登入）
     const publicPayParam = urlParams.get('pay');
     if (publicPayParam) {
       initPublicPayMode(publicPayParam);

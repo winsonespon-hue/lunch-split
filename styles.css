@@ -2960,4 +2960,231 @@ body.is-public-rate .public-rate-screen {
   flex-wrap: wrap;
 }
 
+/* ==================== Public Payment Screen (?pay=...) ==================== */
+
+body.is-public-pay .app-shell,
+body.is-public-pay .auth-lock-screen,
+body.is-public-pay .shared-wheel-screen,
+body.is-public-pay .public-rate-screen {
+  display: none !important;
+}
+
+.public-pay-screen {
+  display: none;
+  min-height: 100dvh;
+  padding: 20px 14px calc(36px + var(--safe-bottom));
+  background: radial-gradient(circle at top left, rgba(15, 118, 110, 0.10), transparent 50%),
+              radial-gradient(circle at bottom right, rgba(219, 0, 17, 0.08), transparent 52%),
+              var(--bg-canvas);
+}
+
+body.is-public-pay .public-pay-screen {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.pay-hero-box {
+  text-align: center;
+  padding: 18px 14px;
+  border-radius: var(--r-lg);
+  background: linear-gradient(145deg, #f0fdfa 0%, #f8fafc 100%);
+  border: 1px solid #ccfbf1;
+  margin-bottom: 14px;
+}
+
+.pay-hero-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.pay-hero-amount {
+  font-family: var(--font-num, 'Plus Jakarta Sans', sans-serif);
+  font-size: 36px;
+  font-weight: 800;
+  color: var(--brand-primary);
+  letter-spacing: -0.02em;
+  margin: 4px 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.pay-hero-payee {
+  font-size: 13px;
+  color: var(--ink-muted);
+  font-weight: 600;
+}
+
+.pay-method-box {
+  padding: 14px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-subtle);
+  background: #ffffff;
+  margin-bottom: 12px;
+}
+
+.pay-method-payme {
+  border-color: #fecdd3;
+  background: #fff1f2;
+}
+
+.pay-method-fps {
+  border-color: #99f6e4;
+  background: #f0fdfa;
+}
+
+.pay-method-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  font-size: 14px;
+  color: var(--ink-primary);
+}
+
+.pay-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.pay-badge.payme {
+  background: #db0011;
+  color: #ffffff;
+}
+
+.pay-badge.fps {
+  background: #0f766e;
+  color: #ffffff;
+}
+
+.btn-payme {
+  background: #db0011;
+  color: #ffffff;
+  border: 1px solid #b91c1c;
+  font-weight: 800;
+}
+
+.btn-payme:hover {
+  background: #b91c1c;
+}
+
+.pay-qr-frame {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 14px;
+  border-radius: var(--r-md);
+  background: #ffffff;
+  border: 1px solid #ccfbf1;
+  box-shadow: 0 4px 14px rgba(15, 118, 110, 0.08);
+  margin-bottom: 10px;
+}
+
+.pay-qr-frame canvas {
+  width: 220px;
+  height: 220px;
+  max-width: 100%;
+  image-rendering: pixelated;
+  display: block;
+}
+
+.pay-qr-caption {
+  margin-top: 8px;
+  padding: 4px 12px;
+  border-radius: var(--r-pill);
+  background: #dcfce7;
+  color: #15803d;
+  font-size: 12.5px;
+  font-weight: 800;
+}
+
+.pay-fps-meta {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  background: rgba(255, 255, 255, 0.8);
+  border: 1px solid #ccfbf1;
+  border-radius: var(--r-sm);
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  line-height: 1.5;
+}
+
+.pay-fps-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.pay-meals-box {
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.pay-meals-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pay-meal-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--border-subtle);
+}
+
+.pay-meal-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+/* WA Modal Compact Payment Preview */
+.wa-pay-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: #f0fdfa;
+  border: 1px solid #99f6e4;
+  margin-bottom: 12px;
+}
+
+.wa-qr-mini-wrap {
+  flex-shrink: 0;
+  padding: 6px;
+  background: #ffffff;
+  border-radius: var(--r-sm);
+  border: 1px solid #ccfbf1;
+}
+
+.wa-qr-mini-wrap canvas {
+  width: 96px;
+  height: 96px;
+  display: block;
+  image-rendering: pixelated;
+}
+
+.wa-pay-tools-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.wa-pay-tools-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--brand-primary);
+}
+
+
 

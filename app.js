@@ -126,7 +126,13 @@
       aiCustomEndpoint: saved.aiCustomEndpoint ?? DEFAULT_CFG.AI_CUSTOM_ENDPOINT ?? '',
       myName: saved.myName || DEFAULT_CFG.MY_NAME || '我',
       gender: saved.gender === 'female' ? 'female' : 'male',
-      paymentNote: saved.paymentNote ?? DEFAULT_CFG.PAYMENT_NOTE ?? '方便嘅話可以 PayMe / FPS 過數畀我，唔該晒！🙏'
+      paymentNote: saved.paymentNote ?? DEFAULT_CFG.PAYMENT_NOTE ?? '方便嘅話可以 PayMe / FPS 過數畀我，唔該晒！🙏',
+      paymeLink: saved.paymeLink ?? DEFAULT_CFG.PAYME_LINK ?? '',
+      fpsType: saved.fpsType ?? DEFAULT_CFG.FPS_TYPE ?? '',
+      fpsValue: saved.fpsValue ?? DEFAULT_CFG.FPS_VALUE ?? '',
+      fpsBankCode: saved.fpsBankCode ?? DEFAULT_CFG.FPS_BANK_CODE ?? '',
+      fpsPayeeName: saved.fpsPayeeName ?? DEFAULT_CFG.FPS_PAYEE_NAME ?? '',
+      includePayLink: saved.includePayLink !== false
     };
   }
 
@@ -1108,6 +1114,700 @@
     return `${base}?rate=${token}`;
   }
 
+  // ==================== HK FPS EMVCo QR & PayMe Dedicated Payment Page (?pay=...) ====================
+
+  const HK_FPS_BANK_NAMES = {
+    '004': '滙豐銀行 HSBC',
+    '024': '恒生銀行 Hang Seng',
+    '012': '中國銀行（香港）BOCHK',
+    '003': '渣打銀行 Standard Chartered',
+    '016': '星展銀行 DBS',
+    '015': '東亞銀行 BEA',
+    '006': '花旗銀行 Citibank',
+    '020': '招商永隆銀行 CMB Wing Lung',
+    '018': '中信銀行（國際）CNCBI',
+    '028': '大眾銀行 Public Bank',
+    '035': '華僑銀行 OCBC HK',
+    '040': '大新銀行 Dah Sing',
+    '041': '創興銀行 Chong Hing',
+    '009': '中國建設銀行（亞洲）CCB Asia',
+    '072': '中國工商銀行（亞洲）ICBC Asia',
+    '387': '眾安銀行 ZA Bank',
+    '389': 'Mox Bank',
+    '390': 'WeLab Bank',
+    '388': 'Livi Bank',
+    '391': '富融銀行 Fusion Bank',
+    '392': 'PAObank',
+    '393': '螞蟻銀行 Ant Bank',
+    '395': '天星銀行 Airstar',
+    '954': 'PayMe',
+    '931': 'AlipayHK',
+    '930': 'WeChat Pay HK',
+    '948': '八達通銀包 Octopus',
+    '935': 'Tap & Go 拍住賞'
+  };
+
+  function normalizePayMeUrl(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    if (/^https?:\/\//i.test(s)) return s;
+    if (/^payme\.hsbc/i.test(s)) return `https://${s}`;
+    return '';
+  }
+
+  function normalizeHkMobileForFps(raw) {
+    const digits = String(raw || '').replace(/[^\d]/g, '');
+    if (digits.length === 8) return `+852-${digits}`;
+    if (digits.length === 11 && digits.startsWith('852')) return `+852-${digits.slice(3)}`;
+    return String(raw || '').trim();
+  }
+
+  function emvTlv(id, value) {
+    const s = String(value ?? '');
+    return `${id}${String(s.length).padStart(2, '0')}${s}`;
+  }
+
+  function crc16CcittFalse(str) {
+    let crc = 0xffff;
+    for (let i = 0; i < str.length; i++) {
+      crc ^= (str.charCodeAt(i) & 0xff) << 8;
+      for (let j = 0; j < 8; j++) {
+        crc = (crc & 0x8000) ? (((crc << 1) ^ 0x1021) & 0xffff) : ((crc << 1) & 0xffff);
+      }
+    }
+    return crc.toString(16).toUpperCase().padStart(4, '0');
+  }
+
+  function buildHkFpsQrPayload({ fpsType, fpsValue, bankCode = '', amount = 0, payeeName = '', refLabel = '' }) {
+    const type = String(fpsType || '').trim();
+    const val = String(fpsValue || '').trim();
+    if (!type || !val) return '';
+
+    let accountInfo = emvTlv('00', 'hk.com.hkicl');
+    if (type === 'fps_id') {
+      const cleanId = val.replace(/[^\d]/g, '');
+      if (!cleanId) return '';
+      // 按香港金管局 HKQR 規格：使用 FPS ID（02）時不填銀行代碼（01）
+      accountInfo += emvTlv('02', cleanId);
+    } else if (type === 'mobile') {
+      const cleanBank = String(bankCode || '').replace(/[^\d]/g, '');
+      if (cleanBank.length === 3) accountInfo += emvTlv('01', cleanBank);
+      accountInfo += emvTlv('03', normalizeHkMobileForFps(val));
+    } else if (type === 'email') {
+      const cleanBank = String(bankCode || '').replace(/[^\d]/g, '');
+      if (cleanBank.length === 3) accountInfo += emvTlv('01', cleanBank);
+      accountInfo += emvTlv('04', val);
+    } else {
+      return '';
+    }
+
+    const numAmt = Number(amount);
+    const hasAmount = Number.isFinite(numAmt) && numAmt > 0;
+    const asciiName = String(payeeName || '').replace(/[^\x20-\x7E]/g, '').trim().slice(0, 25) || 'NA';
+
+    let payload = '';
+    payload += emvTlv('00', '01');
+    payload += emvTlv('01', hasAmount ? '12' : '11');
+    payload += emvTlv('26', accountInfo);
+    payload += emvTlv('52', '0000');
+    payload += emvTlv('53', '344'); // HKD (ISO 4217)
+    if (hasAmount) payload += emvTlv('54', numAmt.toFixed(2));
+    payload += emvTlv('58', 'HK');
+    payload += emvTlv('59', asciiName);
+    payload += emvTlv('60', 'HK');
+
+    const cleanRef = String(refLabel || '').replace(/[^A-Za-z0-9\-_.]/g, '').slice(0, 25);
+    if (cleanRef) {
+      payload += emvTlv('62', emvTlv('05', cleanRef));
+    }
+
+    payload += '6304';
+    payload += crc16CcittFalse(payload);
+    return payload;
+  }
+
+  // Pure-JS ISO/IEC 18004 QR Code Generator (Version 1-10, Byte Mode, ECC Level M)
+  const QR_VERSIONS_M = [
+    null,
+    { total: 26, data: 16, ecPerBlock: 10, g1: [1, 16], g2: [0, 0], align: [] },
+    { total: 44, data: 28, ecPerBlock: 16, g1: [1, 28], g2: [0, 0], align: [6, 18] },
+    { total: 70, data: 44, ecPerBlock: 26, g1: [1, 44], g2: [0, 0], align: [6, 22] },
+    { total: 100, data: 64, ecPerBlock: 18, g1: [2, 32], g2: [0, 0], align: [6, 26] },
+    { total: 134, data: 86, ecPerBlock: 24, g1: [2, 43], g2: [0, 0], align: [6, 30] },
+    { total: 172, data: 108, ecPerBlock: 16, g1: [4, 27], g2: [0, 0], align: [6, 34] },
+    { total: 196, data: 124, ecPerBlock: 18, g1: [4, 31], g2: [0, 0], align: [6, 22, 38] },
+    { total: 242, data: 154, ecPerBlock: 22, g1: [2, 38], g2: [2, 39], align: [6, 24, 42] },
+    { total: 292, data: 182, ecPerBlock: 22, g1: [3, 36], g2: [2, 37], align: [6, 26, 46] },
+    { total: 346, data: 216, ecPerBlock: 26, g1: [4, 43], g2: [1, 44], align: [6, 28, 50] }
+  ];
+
+  const QR_GF_EXP = new Uint8Array(512);
+  const QR_GF_LOG = new Uint8Array(256);
+  (() => {
+    let x = 1;
+    for (let i = 0; i < 255; i++) {
+      QR_GF_EXP[i] = x;
+      QR_GF_LOG[x] = i;
+      x <<= 1;
+      if (x & 0x100) x ^= 0x11d;
+    }
+    for (let i = 255; i < 512; i++) QR_GF_EXP[i] = QR_GF_EXP[i - 255];
+  })();
+
+  function qrGfMul(a, b) {
+    return a === 0 || b === 0 ? 0 : QR_GF_EXP[QR_GF_LOG[a] + QR_GF_LOG[b]];
+  }
+
+  function qrRsRemainder(dataBytes, ecLen) {
+    let gen = [1];
+    for (let i = 0; i < ecLen; i++) {
+      const next = new Array(gen.length + 1).fill(0);
+      const factor = QR_GF_EXP[i];
+      for (let j = 0; j < gen.length; j++) {
+        next[j] ^= gen[j];
+        next[j + 1] ^= qrGfMul(gen[j], factor);
+      }
+      gen = next;
+    }
+    const res = new Uint8Array(ecLen);
+    for (let i = 0; i < dataBytes.length; i++) {
+      const factor = dataBytes[i] ^ res[0];
+      res.copyWithin(0, 1);
+      res[ecLen - 1] = 0;
+      for (let j = 0; j < ecLen; j++) {
+        res[j] ^= qrGfMul(gen[j + 1], factor);
+      }
+    }
+    return res;
+  }
+
+  function generateQrMatrix(text) {
+    const bytes = new TextEncoder().encode(String(text || ''));
+    let version = 0;
+    for (let v = 1; v <= 10; v++) {
+      const ccBits = v < 10 ? 8 : 16;
+      if (4 + ccBits + bytes.length * 8 <= QR_VERSIONS_M[v].data * 8) {
+        version = v;
+        break;
+      }
+    }
+    if (!version) throw new Error('QR 資料長度超出支援範圍');
+
+    const spec = QR_VERSIONS_M[version];
+    const bits = [];
+    const pushBits = (val, len) => {
+      for (let i = len - 1; i >= 0; i--) bits.push((val >> i) & 1);
+    };
+
+    pushBits(0b0100, 4);
+    pushBits(bytes.length, version < 10 ? 8 : 16);
+    for (let i = 0; i < bytes.length; i++) pushBits(bytes[i], 8);
+    pushBits(0, Math.min(4, spec.data * 8 - bits.length));
+    while (bits.length % 8 !== 0) bits.push(0);
+
+    const dataCodewords = [];
+    for (let i = 0; i < bits.length; i += 8) {
+      let b = 0;
+      for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+      dataCodewords.push(b);
+    }
+    const padBytes = [0xec, 0x11];
+    let padIdx = 0;
+    while (dataCodewords.length < spec.data) {
+      dataCodewords.push(padBytes[padIdx++ % 2]);
+    }
+
+    const dataBlocks = [];
+    const ecBlocks = [];
+    let offset = 0;
+    const addBlocks = (count, len) => {
+      for (let i = 0; i < count; i++) {
+        const blk = dataCodewords.slice(offset, offset + len);
+        offset += len;
+        dataBlocks.push(blk);
+        ecBlocks.push(qrRsRemainder(blk, spec.ecPerBlock));
+      }
+    };
+    addBlocks(spec.g1[0], spec.g1[1]);
+    addBlocks(spec.g2[0], spec.g2[1]);
+
+    const interleaved = [];
+    const maxBlockLen = Math.max(...dataBlocks.map((b) => b.length));
+    for (let i = 0; i < maxBlockLen; i++) {
+      for (const blk of dataBlocks) if (i < blk.length) interleaved.push(blk[i]);
+    }
+    for (let i = 0; i < spec.ecPerBlock; i++) {
+      for (const blk of ecBlocks) interleaved.push(blk[i]);
+    }
+
+    const size = version * 4 + 17;
+    const isFunc = Array.from({ length: size }, () => new Uint8Array(size));
+    const base = Array.from({ length: size }, () => new Uint8Array(size));
+    const setFunc = (r, c, dark) => {
+      if (r < 0 || r >= size || c < 0 || c >= size) return;
+      isFunc[r][c] = 1;
+      base[r][c] = dark ? 1 : 0;
+    };
+
+    const drawFinder = (r0, c0) => {
+      for (let dr = -1; dr <= 7; dr++) {
+        for (let dc = -1; dc <= 7; dc++) {
+          const inOuter = dr >= 0 && dr <= 6 && dc >= 0 && dc <= 6;
+          const onBorder = dr === 0 || dr === 6 || dc === 0 || dc === 6;
+          const inCenter = dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4;
+          setFunc(r0 + dr, c0 + dc, inOuter && (onBorder || inCenter));
+        }
+      }
+    };
+    drawFinder(0, 0);
+    drawFinder(0, size - 7);
+    drawFinder(size - 7, 0);
+
+    for (let i = 8; i < size - 8; i++) {
+      setFunc(6, i, i % 2 === 0);
+      setFunc(i, 6, i % 2 === 0);
+    }
+
+    const alignCoords = spec.align;
+    for (let i = 0; i < alignCoords.length; i++) {
+      for (let j = 0; j < alignCoords.length; j++) {
+        if ((i === 0 && j === 0) || (i === 0 && j === alignCoords.length - 1) || (i === alignCoords.length - 1 && j === 0)) continue;
+        for (let dr = -2; dr <= 2; dr++) {
+          for (let dc = -2; dc <= 2; dc++) {
+            setFunc(alignCoords[i] + dr, alignCoords[j] + dc, Math.max(Math.abs(dr), Math.abs(dc)) !== 1);
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i <= 8; i++) {
+      if (i !== 6) {
+        setFunc(8, i, false);
+        setFunc(i, 8, false);
+      }
+    }
+    for (let i = 0; i < 8; i++) setFunc(8, size - 1 - i, false);
+    for (let i = 0; i < 7; i++) setFunc(size - 1 - i, 8, false);
+    setFunc(size - 8, 8, true);
+
+    if (version >= 7) {
+      let rem = version << 12;
+      for (let i = 17; i >= 12; i--) if ((rem >> i) & 1) rem ^= 0x1f25 << (i - 12);
+      const vBits = (version << 12) | rem;
+      for (let i = 0; i < 18; i++) {
+        const bit = Boolean((vBits >> i) & 1);
+        const a = Math.floor(i / 3);
+        const b = size - 11 + (i % 3);
+        setFunc(a, b, bit);
+        setFunc(b, a, bit);
+      }
+    }
+
+    const allBits = [];
+    for (const byte of interleaved) {
+      for (let i = 7; i >= 0; i--) allBits.push((byte >> i) & 1);
+    }
+    let bitIdx = 0;
+    let upward = true;
+    for (let right = size - 1; right >= 1; right -= 2) {
+      if (right === 6) right = 5;
+      for (let step = 0; step < size; step++) {
+        const r = upward ? size - 1 - step : step;
+        for (let dx = 0; dx < 2; dx++) {
+          const c = right - dx;
+          if (!isFunc[r][c]) base[r][c] = bitIdx < allBits.length ? allBits[bitIdx++] : 0;
+        }
+      }
+      upward = !upward;
+    }
+
+    const maskFns = [
+      (r, c) => (r + c) % 2 === 0,
+      (r) => r % 2 === 0,
+      (_, c) => c % 3 === 0,
+      (r, c) => (r + c) % 3 === 0,
+      (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
+      (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+      (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0,
+      (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0
+    ];
+
+    const coords1 = [
+      [8, 0], [8, 1], [8, 2], [8, 3], [8, 4], [8, 5], [8, 7], [8, 8],
+      [7, 8], [5, 8], [4, 8], [3, 8], [2, 8], [1, 8], [0, 8]
+    ];
+
+    let bestGrid = null;
+    let bestScore = Infinity;
+    for (let m = 0; m < 8; m++) {
+      const grid = base.map((row) => row.slice());
+      const fn = maskFns[m];
+      for (let r = 0; r < size; r++) {
+        for (let c = 0; c < size; c++) {
+          if (!isFunc[r][c] && fn(r, c)) grid[r][c] ^= 1;
+        }
+      }
+      const data = (0b00 << 3) | (m & 7);
+      let rem = data << 10;
+      for (let i = 14; i >= 10; i--) if ((rem >> i) & 1) rem ^= 0x537 << (i - 10);
+      const fmt = ((data << 10) | rem) ^ 0x5412;
+      for (let i = 0; i < 15; i++) {
+        const bit = (fmt >> (14 - i)) & 1;
+        const [r1, c1] = coords1[i];
+        grid[r1][c1] = bit;
+        if (i < 7) grid[size - 1 - i][8] = bit;
+        else grid[8][size - 15 + i] = bit;
+      }
+
+      let score = 0;
+      for (let r = 0; r < size; r++) {
+        let run = 1;
+        for (let c = 1; c < size; c++) {
+          if (grid[r][c] === grid[r][c - 1]) {
+            run++;
+            if (run === 5) score += 3;
+            else if (run > 5) score += 1;
+          } else run = 1;
+        }
+      }
+      for (let c = 0; c < size; c++) {
+        let run = 1;
+        for (let r = 1; r < size; r++) {
+          if (grid[r][c] === grid[r - 1][c]) {
+            run++;
+            if (run === 5) score += 3;
+            else if (run > 5) score += 1;
+          } else run = 1;
+        }
+      }
+      for (let r = 0; r < size - 1; r++) {
+        for (let c = 0; c < size - 1; c++) {
+          const v = grid[r][c];
+          if (v === grid[r][c + 1] && v === grid[r + 1][c] && v === grid[r + 1][c + 1]) score += 3;
+        }
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestGrid = grid;
+      }
+    }
+    return { size, version, modules: bestGrid };
+  }
+
+  function renderQrToCanvas(canvas, text, pixelSize = 240) {
+    if (!canvas || !text) return false;
+    try {
+      const qr = generateQrMatrix(text);
+      const quiet = 4;
+      const totalMods = qr.size + quiet * 2;
+      const cell = Math.max(2, Math.floor(pixelSize / totalMods));
+      const dim = totalMods * cell;
+      canvas.width = dim;
+      canvas.height = dim;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, dim, dim);
+      ctx.fillStyle = '#111827';
+      for (let r = 0; r < qr.size; r++) {
+        for (let c = 0; c < qr.size; c++) {
+          if (qr.modules[r][c]) {
+            ctx.fillRect((c + quiet) * cell, (r + quiet) * cell, cell, cell);
+          }
+        }
+      }
+      return true;
+    } catch (err) {
+      console.error('QR render failed:', err);
+      return false;
+    }
+  }
+
+  function downloadFpsQrCardPng({ payload, amount, payeeName, colleagueName, fpsLabel }) {
+    if (!payload) return;
+    const qr = generateQrMatrix(payload);
+    const quiet = 4;
+    const totalMods = qr.size + quiet * 2;
+    const cell = 8;
+    const qrDim = totalMods * cell;
+    const padX = 48;
+    const cardW = qrDim + padX * 2;
+    const cardH = qrDim + 230;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = cardW;
+    canvas.height = cardH;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = '#f0fdfa';
+    ctx.fillRect(0, 0, cardW, cardH);
+
+    // Header bar
+    ctx.fillStyle = '#0f766e';
+    ctx.fillRect(0, 0, cardW, 74);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 26px "Noto Sans TC", "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('轉數快 FPS 收款碼（自動填銀碼）', cardW / 2, 47);
+
+    // Amount
+    ctx.fillStyle = '#0f766e';
+    ctx.font = '800 38px "Plus Jakarta Sans", "Noto Sans TC", sans-serif';
+    ctx.fillText(`HK$${Number(amount).toFixed(2)}`, cardW / 2, 128);
+
+    // White QR box
+    const qrX = padX;
+    const qrY = 148;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(qrX, qrY, qrDim, qrDim);
+    ctx.fillStyle = '#111827';
+    for (let r = 0; r < qr.size; r++) {
+      for (let c = 0; c < qr.size; c++) {
+        if (qr.modules[r][c]) {
+          ctx.fillRect(qrX + (c + quiet) * cell, qrY + (r + quiet) * cell, cell, cell);
+        }
+      }
+    }
+
+    // Footer text
+    ctx.fillStyle = '#334155';
+    ctx.font = '600 18px "Noto Sans TC", sans-serif';
+    const line1 = `收款人：${payeeName || '—'}${colleagueName ? ` · 付款人：${colleagueName}` : ''}`;
+    ctx.fillText(line1, cardW / 2, qrY + qrDim + 34);
+    ctx.fillStyle = '#64748b';
+    ctx.font = '500 16px "Noto Sans TC", sans-serif';
+    ctx.fillText(fpsLabel || '打開銀行 App → 轉數快掃碼 → 從相簿匯入', cardW / 2, qrY + qrDim + 62);
+
+    const a = document.createElement('a');
+    a.href = canvas.toDataURL('image/png');
+    const safeCol = String(colleagueName || 'FPS').replace(/[^\w\u4e00-\u9fff-]/g, '');
+    a.download = `FPS收款_${safeCol}_HKD${Number(amount).toFixed(2)}.png`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    showToast('📥 已儲存轉數快收款 QR 圖片！');
+  }
+
+  function hasPaymentMethodConfigured(settingsObj = state.settings) {
+    const payme = normalizePayMeUrl(settingsObj.paymeLink);
+    const hasFps = Boolean(settingsObj.fpsType && String(settingsObj.fpsValue || '').trim());
+    return Boolean(payme || hasFps);
+  }
+
+  function encodePayShareData(data) {
+    const payload = {
+      n: String(data.payeeName || '').trim().slice(0, 30),
+      c: String(data.colleagueName || '').trim().slice(0, 30),
+      a: round2(Number(data.amount) || 0)
+    };
+    const payme = normalizePayMeUrl(data.paymeLink);
+    if (payme) payload.p = payme;
+    if (data.fpsType && String(data.fpsValue || '').trim()) {
+      payload.ft = String(data.fpsType);
+      payload.fv = String(data.fpsValue).trim();
+      if (data.fpsType !== 'fps_id' && data.fpsBankCode) {
+        payload.fb = String(data.fpsBankCode).replace(/[^\d]/g, '').slice(0, 3);
+      }
+    }
+    if (Array.isArray(data.meals) && data.meals.length > 0) {
+      payload.m = data.meals.slice(0, 8).map((m) => [
+        String(m.date || '').slice(0, 10),
+        String(m.restaurantName || '餐廳').trim().slice(0, 30),
+        round2(Number(m.finalAmount) || 0)
+      ]);
+    }
+    if (data.note && String(data.note).trim()) {
+      payload.nt = String(data.note).trim().slice(0, 120);
+    }
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    let bin = '';
+    bytes.forEach((b) => { bin += String.fromCharCode(b); });
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function decodePayShareData(encoded) {
+    try {
+      let b64 = String(encoded || '').replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4) b64 += '=';
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const obj = JSON.parse(new TextDecoder().decode(bytes));
+      if (!obj || typeof obj !== 'object') return null;
+      const amount = round2(Number(obj.a) || 0);
+      const paymeLink = normalizePayMeUrl(obj.p || '');
+      const fpsType = ['fps_id', 'mobile', 'email'].includes(obj.ft) ? obj.ft : '';
+      const fpsValue = fpsType ? String(obj.fv || '').trim() : '';
+      const fpsBankCode = fpsType && fpsType !== 'fps_id' ? String(obj.fb || '').replace(/[^\d]/g, '').slice(0, 3) : '';
+      if (!paymeLink && !fpsValue) return null;
+      const meals = Array.isArray(obj.m)
+        ? obj.m
+            .filter((row) => Array.isArray(row) && row.length >= 3)
+            .map((row) => ({ date: String(row[0] || ''), restaurantName: String(row[1] || ''), amount: round2(Number(row[2]) || 0) }))
+        : [];
+      return {
+        payeeName: String(obj.n || '').trim() || '飯腳',
+        colleagueName: String(obj.c || '').trim(),
+        amount,
+        paymeLink,
+        fpsType,
+        fpsValue,
+        fpsBankCode,
+        meals,
+        note: String(obj.nt || '').trim()
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function buildPublicPaymentUrl(colleagueName, targetMeals, total) {
+    if (!state.settings.includePayLink || !hasPaymentMethodConfigured() || !(total > 0)) {
+      return '';
+    }
+    const token = encodePayShareData({
+      payeeName: (state.settings.fpsPayeeName || state.settings.myName || '我').trim(),
+      colleagueName,
+      amount: total,
+      paymeLink: state.settings.paymeLink,
+      fpsType: state.settings.fpsType,
+      fpsValue: state.settings.fpsValue,
+      fpsBankCode: state.settings.fpsBankCode,
+      meals: targetMeals,
+      note: state.settings.paymentNote
+    });
+    const base = `${window.location.origin}${window.location.pathname}`;
+    return `${base}?pay=${token}`;
+  }
+
+  function initPublicPayMode(encoded) {
+    document.body.classList.remove('is-locked');
+    document.body.classList.add('is-public-pay');
+
+    const errBox = document.getElementById('public-pay-error');
+    const contentBox = document.getElementById('public-pay-content');
+    const decoded = decodePayShareData(encoded);
+
+    if (!decoded) {
+      if (contentBox) contentBox.style.display = 'none';
+      if (errBox) {
+        errBox.textContent = '付款頁連結無效或已損毀，請聯絡收款人重新發送。';
+        errBox.classList.add('visible');
+      }
+      return;
+    }
+
+    const amtFixed = decoded.amount.toFixed(2);
+    const greetEl = document.getElementById('public-pay-greeting');
+    const amtEl = document.getElementById('public-pay-amount');
+    const payeeEl = document.getElementById('public-pay-payee');
+    const copyAmtBtn = document.getElementById('btn-public-copy-amount');
+
+    if (greetEl) greetEl.textContent = decoded.colleagueName ? `Hi ${decoded.colleagueName}，今次飯錢應付` : '今次飯錢應付總額';
+    if (amtEl) amtEl.textContent = `HK$${amtFixed}`;
+    if (payeeEl) payeeEl.textContent = `收款人：${decoded.payeeName}`;
+    if (copyAmtBtn) {
+      copyAmtBtn.textContent = `📋 一鍵複製銀碼（${amtFixed}）`;
+      copyAmtBtn.addEventListener('click', async () => {
+        const ok = await copyTextToClipboard(amtFixed);
+        showToast(ok ? `已複製銀碼 ${amtFixed}！` : '無法複製，請手動輸入銀碼');
+      });
+    }
+
+    // PayMe Section
+    if (decoded.paymeLink) {
+      const paymeBox = document.getElementById('public-pay-payme-box');
+      const openPaymeBtn = document.getElementById('btn-public-open-payme');
+      if (paymeBox) paymeBox.style.display = 'block';
+      if (openPaymeBtn) {
+        openPaymeBtn.addEventListener('click', async () => {
+          await copyTextToClipboard(amtFixed);
+          showToast(`已複製銀碼 ${amtFixed}，正在打開 PayMe…`, 3000);
+          setTimeout(() => {
+            window.location.href = decoded.paymeLink;
+          }, 220);
+        });
+      }
+    }
+
+    // FPS Dynamic QR Section
+    if (decoded.fpsType && decoded.fpsValue) {
+      const refDate = getTodayString().replace(/-/g, '');
+      const fpsPayload = buildHkFpsQrPayload({
+        fpsType: decoded.fpsType,
+        fpsValue: decoded.fpsValue,
+        bankCode: decoded.fpsBankCode,
+        amount: decoded.amount,
+        payeeName: decoded.payeeName,
+        refLabel: `LUNCH${refDate}`
+      });
+
+      const fpsBox = document.getElementById('public-pay-fps-box');
+      const qrCanvas = document.getElementById('public-pay-qr-canvas');
+      const qrCaption = document.getElementById('public-pay-qr-caption');
+      const fpsMeta = document.getElementById('public-pay-fps-meta');
+      const saveQrBtn = document.getElementById('btn-public-save-qr');
+      const copyFpsBtn = document.getElementById('btn-public-copy-fps');
+
+      if (fpsPayload && renderQrToCanvas(qrCanvas, fpsPayload, 240)) {
+        if (fpsBox) fpsBox.style.display = 'block';
+        if (qrCaption) qrCaption.textContent = `✅ 已自動預設金額：HK$${amtFixed}`;
+
+        const typeLabel = decoded.fpsType === 'fps_id' ? 'FPS 識別碼' : (decoded.fpsType === 'mobile' ? '轉數快手機號碼' : '轉數快電郵');
+        const displayVal = decoded.fpsType === 'mobile' ? normalizeHkMobileForFps(decoded.fpsValue) : decoded.fpsValue;
+        const bankLabel = decoded.fpsBankCode ? (HK_FPS_BANK_NAMES[decoded.fpsBankCode] || `銀行編號 ${decoded.fpsBankCode}`) : (decoded.fpsType === 'fps_id' ? 'FPS ID 自動對應銀行' : '預設收款銀行');
+        if (fpsMeta) {
+          fpsMeta.innerHTML = `
+            <div><strong>${escapeHtml(typeLabel)}：</strong><code>${escapeHtml(displayVal)}</code></div>
+            <div><strong>收款機構：</strong>${escapeHtml(bankLabel)}</div>
+          `;
+        }
+        if (saveQrBtn) {
+          saveQrBtn.addEventListener('click', () => {
+            downloadFpsQrCardPng({
+              payload: fpsPayload,
+              amount: decoded.amount,
+              payeeName: decoded.payeeName,
+              colleagueName: decoded.colleagueName,
+              fpsLabel: `${typeLabel}: ${displayVal} (${bankLabel})`
+            });
+          });
+        }
+        if (copyFpsBtn) {
+          const copyVal = decoded.fpsType === 'mobile' ? decoded.fpsValue.replace(/[^\d]/g, '').replace(/^852/, '') : decoded.fpsValue;
+          copyFpsBtn.addEventListener('click', async () => {
+            const ok = await copyTextToClipboard(copyVal);
+            showToast(ok ? `已複製 ${typeLabel}：${copyVal}` : '無法複製，請手動複製');
+          });
+        }
+      }
+    }
+
+    // Meals Breakdown
+    if (decoded.meals.length > 0) {
+      const mealsBox = document.getElementById('public-pay-meals-box');
+      const mealsList = document.getElementById('public-pay-meals-list');
+      if (mealsBox) mealsBox.style.display = 'block';
+      if (mealsList) {
+        mealsList.innerHTML = decoded.meals
+          .map((m) => `
+            <div class="pay-meal-row">
+              <span>${escapeHtml(m.date ? `${m.date} · ` : '')}${escapeHtml(m.restaurantName)}</span>
+              <strong>${formatMoney(m.amount)}</strong>
+            </div>
+          `)
+          .join('');
+      }
+    }
+
+    if (decoded.note) {
+      const noteEl = document.getElementById('public-pay-note');
+      if (noteEl) {
+        noteEl.textContent = decoded.note;
+        noteEl.style.display = 'block';
+      }
+    }
+  }
+
   function buildWhatsAppMessage(personSummary, includePaid = false) {
     const targetMeals = includePaid
       ? personSummary.meals
@@ -1136,6 +1836,19 @@
     });
 
     lines.push(`💰 總共：${formatMoney(total)}`);
+
+    const payUrl = buildPublicPaymentUrl(personSummary.colleagueName, targetMeals, total);
+    if (payUrl) {
+      const hasPayme = Boolean(normalizePayMeUrl(state.settings.paymeLink));
+      const hasFps = Boolean(state.settings.fpsType && String(state.settings.fpsValue || '').trim());
+      const payLabel = hasPayme && hasFps
+        ? '💳 專屬付款頁（PayMe 連結 ＋ FPS 自動填銀碼 QR Code）：'
+        : (hasFps ? '💳 專屬付款頁（FPS 自動填銀碼 QR Code）：' : '💳 專屬付款頁（PayMe 快捷過數）：');
+      lines.push('');
+      lines.push(payLabel);
+      lines.push(payUrl);
+    }
+
     if (state.settings.paymentNote && state.settings.paymentNote.trim()) {
       lines.push(state.settings.paymentNote.trim());
     }
@@ -3671,6 +4384,30 @@
     }
   }
 
+  function syncFpsSettingsVisibility() {
+    const typeEl = document.getElementById('setting-fps-type');
+    const valWrap = document.getElementById('setting-fps-value-wrap');
+    const valLabel = document.getElementById('label-fps-value');
+    const valInput = document.getElementById('setting-fps-value');
+    const bankWrap = document.getElementById('setting-fps-bank-wrap');
+    if (!typeEl) return;
+    const t = typeEl.value;
+    if (valWrap) valWrap.style.display = t ? '' : 'none';
+    if (bankWrap) bankWrap.style.display = (t === 'mobile' || t === 'email') ? '' : 'none';
+    if (valLabel && valInput) {
+      if (t === 'fps_id') {
+        valLabel.textContent = 'FPS 識別碼（7–9 位數字）';
+        valInput.placeholder = '例如：100123456';
+      } else if (t === 'mobile') {
+        valLabel.textContent = '已登記 FPS 嘅香港手機號碼';
+        valInput.placeholder = '例如：91234567';
+      } else if (t === 'email') {
+        valLabel.textContent = '已登記 FPS 嘅電郵地址';
+        valInput.placeholder = '例如：yourname@gmail.com';
+      }
+    }
+  }
+
   function renderSettings() {
     document.getElementById('setting-gas-url').value = state.settings.gasUrl;
     document.getElementById('setting-ai-provider').value = state.settings.aiProvider || 'openrouter';
@@ -3680,6 +4417,20 @@
     document.getElementById('setting-my-name').value = state.settings.myName;
     document.getElementById('setting-gender').value = state.settings.gender || 'male';
     document.getElementById('setting-payment-note').value = state.settings.paymentNote;
+
+    const paymeEl = document.getElementById('setting-payme-link');
+    const fpsTypeEl = document.getElementById('setting-fps-type');
+    const fpsValEl = document.getElementById('setting-fps-value');
+    const fpsBankEl = document.getElementById('setting-fps-bank');
+    const fpsNameEl = document.getElementById('setting-fps-name');
+    const incPayEl = document.getElementById('setting-include-pay-link');
+    if (paymeEl) paymeEl.value = state.settings.paymeLink || '';
+    if (fpsTypeEl) fpsTypeEl.value = state.settings.fpsType || '';
+    if (fpsValEl) fpsValEl.value = state.settings.fpsValue || '';
+    if (fpsBankEl) fpsBankEl.value = state.settings.fpsBankCode || '';
+    if (fpsNameEl) fpsNameEl.value = state.settings.fpsPayeeName || '';
+    if (incPayEl) incPayEl.checked = state.settings.includePayLink !== false;
+    syncFpsSettingsVisibility();
 
     const user = state.currentUser;
     const nameEl = document.getElementById('setting-account-name');
@@ -4072,7 +4823,13 @@
       profile: {
         myName: state.settings.myName || '我',
         gender: state.settings.gender || 'male',
-        paymentNote: state.settings.paymentNote || ''
+        paymentNote: state.settings.paymentNote || '',
+        paymeLink: state.settings.paymeLink || '',
+        fpsType: state.settings.fpsType || '',
+        fpsValue: state.settings.fpsValue || '',
+        fpsBankCode: state.settings.fpsBankCode || '',
+        fpsPayeeName: state.settings.fpsPayeeName || '',
+        includePayLink: state.settings.includePayLink !== false
       },
       colleagues: Array.isArray(state.colleagues) ? state.colleagues : [],
       bills: Array.isArray(state.bills) ? state.bills : []
@@ -4115,6 +4872,12 @@
         if (parsed.profile.myName) state.settings.myName = parsed.profile.myName;
         if (parsed.profile.gender) state.settings.gender = parsed.profile.gender;
         if (typeof parsed.profile.paymentNote === 'string') state.settings.paymentNote = parsed.profile.paymentNote;
+        if (typeof parsed.profile.paymeLink === 'string') state.settings.paymeLink = parsed.profile.paymeLink;
+        if (typeof parsed.profile.fpsType === 'string') state.settings.fpsType = parsed.profile.fpsType;
+        if (typeof parsed.profile.fpsValue === 'string') state.settings.fpsValue = parsed.profile.fpsValue;
+        if (typeof parsed.profile.fpsBankCode === 'string') state.settings.fpsBankCode = parsed.profile.fpsBankCode;
+        if (typeof parsed.profile.fpsPayeeName === 'string') state.settings.fpsPayeeName = parsed.profile.fpsPayeeName;
+        if (typeof parsed.profile.includePayLink === 'boolean') state.settings.includePayLink = parsed.profile.includePayLink;
         saveSettingsLocal();
       }
       saveBillsLocal();
@@ -4213,12 +4976,16 @@
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
+  let currentWaQrContext = null;
+
   function openWhatsAppModal(colleagueName) {
     const people = aggregateDebtsByColleague();
     const person = people.find((p) => p.colleagueName === colleagueName);
     if (!person) return;
 
     const includePaid = person.unpaidCount === 0;
+    const targetMeals = includePaid ? person.meals : person.meals.filter((m) => !m.paid);
+    const total = round2(targetMeals.reduce((acc, m) => acc + m.finalAmount, 0));
     const msg = buildWhatsAppMessage(person, includePaid);
     state.currentWaMessage = msg;
 
@@ -4226,6 +4993,58 @@
     document.getElementById('wa-message-preview').textContent = msg;
     const waOpenEl = document.getElementById('btn-wa-open');
     waOpenEl.href = `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
+
+    // 專屬付款頁 & 即時 FPS 自動填銀碼 QR 預覽
+    const payTools = document.getElementById('wa-pay-tools');
+    const qrWrap = document.getElementById('wa-modal-qr-wrap');
+    const qrCanvas = document.getElementById('wa-modal-qr-canvas');
+    const dlQrBtn = document.getElementById('btn-wa-download-qr');
+    const openPayEl = document.getElementById('btn-wa-open-pay-page');
+    const titleEl = document.getElementById('wa-pay-tools-title');
+    currentWaQrContext = null;
+
+    const payUrl = buildPublicPaymentUrl(colleagueName, targetMeals, total);
+    if (payTools && payUrl) {
+      payTools.style.display = 'flex';
+      if (openPayEl) openPayEl.href = payUrl;
+      if (titleEl) titleEl.textContent = `💳 已附上專屬付款頁（${formatMoney(total)}）`;
+
+      const hasFps = Boolean(state.settings.fpsType && String(state.settings.fpsValue || '').trim());
+      if (hasFps) {
+        const payeeName = (state.settings.fpsPayeeName || state.settings.myName || '我').trim();
+        const refDate = getTodayString().replace(/-/g, '');
+        const fpsPayload = buildHkFpsQrPayload({
+          fpsType: state.settings.fpsType,
+          fpsValue: state.settings.fpsValue,
+          bankCode: state.settings.fpsBankCode,
+          amount: total,
+          payeeName,
+          refLabel: `LUNCH${refDate}`
+        });
+        if (fpsPayload && renderQrToCanvas(qrCanvas, fpsPayload, 112)) {
+          if (qrWrap) qrWrap.style.display = 'block';
+          if (dlQrBtn) dlQrBtn.style.display = 'inline-flex';
+          const typeLabel = state.settings.fpsType === 'fps_id' ? 'FPS ID' : (state.settings.fpsType === 'mobile' ? 'FPS 手機' : 'FPS 電郵');
+          const bankLabel = state.settings.fpsBankCode ? (HK_FPS_BANK_NAMES[state.settings.fpsBankCode] || state.settings.fpsBankCode) : '轉數快';
+          currentWaQrContext = {
+            payload: fpsPayload,
+            amount: total,
+            payeeName,
+            colleagueName,
+            fpsLabel: `${typeLabel}: ${state.settings.fpsValue} (${bankLabel})`
+          };
+        } else {
+          if (qrWrap) qrWrap.style.display = 'none';
+          if (dlQrBtn) dlQrBtn.style.display = 'none';
+        }
+      } else {
+        if (qrWrap) qrWrap.style.display = 'none';
+        if (dlQrBtn) dlQrBtn.style.display = 'none';
+      }
+    } else if (payTools) {
+      payTools.style.display = 'none';
+    }
+
     document.getElementById('wa-modal').classList.add('open');
 
     // 打開同時自動幫用戶複製一次，減少多餘步驟
@@ -4678,6 +5497,82 @@
       }
     });
 
+    document.getElementById('setting-fps-type')?.addEventListener('change', syncFpsSettingsVisibility);
+
+    document.getElementById('btn-save-payment-settings')?.addEventListener('click', () => {
+      const rawPayme = (document.getElementById('setting-payme-link')?.value || '').trim();
+      if (rawPayme && !normalizePayMeUrl(rawPayme)) {
+        showToast('PayMe 連結格式唔正確，請貼上完整網址（例如：https://payme.hsbc/你的ID）', 4200);
+        return;
+      }
+      const fpsType = document.getElementById('setting-fps-type')?.value || '';
+      const fpsValue = (document.getElementById('setting-fps-value')?.value || '').trim();
+      const fpsBankCode = document.getElementById('setting-fps-bank')?.value || '';
+      if (fpsType && !fpsValue) {
+        showToast('請輸入你嘅轉數快識別碼、手機號碼或電郵', 3500);
+        document.getElementById('setting-fps-value')?.focus();
+        return;
+      }
+      if (fpsType === 'fps_id' && fpsValue.replace(/[^\d]/g, '').length < 7) {
+        showToast('FPS 識別碼一般為 7–9 位數字，請檢查後再儲存', 3800);
+        return;
+      }
+      if (fpsType === 'mobile') {
+        const digits = fpsValue.replace(/[^\d]/g, '');
+        if (!(digits.length === 8 || (digits.length === 11 && digits.startsWith('852')))) {
+          showToast('請輸入有效嘅 8 位香港手機號碼', 3800);
+          return;
+        }
+      }
+      if (fpsType === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fpsValue)) {
+        showToast('請輸入有效嘅電郵地址', 3800);
+        return;
+      }
+
+      state.settings.paymeLink = normalizePayMeUrl(rawPayme);
+      state.settings.fpsType = fpsType;
+      state.settings.fpsValue = fpsType ? fpsValue : '';
+      state.settings.fpsBankCode = (fpsType === 'mobile' || fpsType === 'email') ? fpsBankCode : '';
+      state.settings.fpsPayeeName = (document.getElementById('setting-fps-name')?.value || '').trim();
+      state.settings.includePayLink = Boolean(document.getElementById('setting-include-pay-link')?.checked);
+      saveSettingsLocal();
+      renderSettings();
+      showToast('✅ 已儲存 PayMe / FPS 收款設定！追數時會自動產生專屬付款頁');
+    });
+
+    document.getElementById('btn-preview-payment-page')?.addEventListener('click', () => {
+      const draftSettings = {
+        paymeLink: normalizePayMeUrl(document.getElementById('setting-payme-link')?.value || ''),
+        fpsType: document.getElementById('setting-fps-type')?.value || '',
+        fpsValue: (document.getElementById('setting-fps-value')?.value || '').trim(),
+        fpsBankCode: document.getElementById('setting-fps-bank')?.value || '',
+        fpsPayeeName: (document.getElementById('setting-fps-name')?.value || '').trim() || state.settings.myName || '我'
+      };
+      if (!hasPaymentMethodConfigured(draftSettings)) {
+        showToast('請先填寫 PayMe 連結或 FPS 收款方式再預覽', 3500);
+        return;
+      }
+      const token = encodePayShareData({
+        payeeName: draftSettings.fpsPayeeName,
+        colleagueName: '測試同事',
+        amount: 88.5,
+        paymeLink: draftSettings.paymeLink,
+        fpsType: draftSettings.fpsType,
+        fpsValue: draftSettings.fpsValue,
+        fpsBankCode: draftSettings.fpsBankCode,
+        meals: [{ date: getTodayString(), restaurantName: '測試午餐（預覽）', finalAmount: 88.5 }],
+        note: state.settings.paymentNote
+      });
+      const base = `${window.location.origin}${window.location.pathname}`;
+      window.open(`${base}?pay=${token}`, '_blank', 'noopener,noreferrer');
+    });
+
+    document.getElementById('btn-wa-download-qr')?.addEventListener('click', () => {
+      if (currentWaQrContext) {
+        downloadFpsQrCardPng(currentWaQrContext);
+      }
+    });
+
     document.getElementById('btn-save-profile-settings').addEventListener('click', () => {
       const oldName = state.settings.myName;
       const newName = document.getElementById('setting-my-name').value.trim() || '我';
@@ -5059,8 +5954,15 @@
   // ==================== Bootstrap ====================
 
   async function init() {
-    // 1. 若網址附帶 ?rate=... 參數，直接進入「公開同事餐廳評分頁」（免登入，零私人賬目資料）
+    // 0. 若網址附帶 ?pay=... 參數，直接進入「專屬飯錢付款頁」（PayMe 連結 ＋ FPS 自動填銀碼 QR Code，免登入）
     const urlParams = new URLSearchParams(window.location.search);
+    const publicPayParam = urlParams.get('pay');
+    if (publicPayParam) {
+      initPublicPayMode(publicPayParam);
+      return;
+    }
+
+    // 1. 若網址附帶 ?rate=... 參數，直接進入「公開同事餐廳評分頁」（免登入，零私人賬目資料）
     const publicRateParam = urlParams.get('rate');
     if (publicRateParam) {
       initPublicRateMode(publicRateParam);

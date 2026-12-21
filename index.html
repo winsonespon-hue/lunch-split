@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=20261221" />
+  <link rel="stylesheet" href="./styles.css?v=20261221b" />
 </head>
 <body class="is-locked">
   <!-- ==================== Public Shared Roulette Wheel Screen (?wheel=...) ==================== -->
@@ -90,6 +90,84 @@
 
       <p class="shared-footer-note">
         由「飯腳數簿」提供嘅公開餐廳評分頁（免登入・不會顯示任何私人賬目）
+      </p>
+    </div>
+  </section>
+
+  <!-- ==================== Public Payment Screen (?pay=...) ==================== -->
+  <section id="public-pay-screen" class="public-pay-screen" aria-label="專屬飯錢付款頁">
+    <div class="shared-wheel-container">
+      <div class="shared-wheel-card pay-page-card">
+        <div class="auth-header" style="margin-bottom:14px;">
+          <div class="auth-brand-icon" aria-hidden="true" style="background:linear-gradient(135deg,#0f766e,#14b8a6);">💳</div>
+          <h1 id="public-pay-title" class="auth-title">飯錢專屬付款頁</h1>
+          <p id="public-pay-subtitle" class="auth-sub">支援 PayMe 一鍵跳轉及轉數快 FPS 自動填銀碼 QR Code</p>
+        </div>
+
+        <div id="public-pay-error" class="auth-error" role="alert"></div>
+
+        <div id="public-pay-content">
+          <div class="pay-hero-box">
+            <div id="public-pay-greeting" class="pay-hero-label">應付總額</div>
+            <div id="public-pay-amount" class="pay-hero-amount">HK$0.00</div>
+            <div id="public-pay-payee" class="pay-hero-payee">收款人：—</div>
+            <button id="btn-public-copy-amount" class="btn btn-sm btn-secondary" type="button" style="margin-top:10px;">
+              📋 一鍵複製銀碼
+            </button>
+          </div>
+
+          <!-- PayMe Quick Section -->
+          <div id="public-pay-payme-box" class="pay-method-box pay-method-payme" style="display:none;">
+            <div class="pay-method-head">
+              <span class="pay-badge payme">PayMe</span>
+              <strong>PayMe 快捷過數</strong>
+            </div>
+            <p class="field-hint" style="margin:0 0 10px;">
+              點擊下方按鈕會<strong>自動幫你複製確實銀碼</strong>並打開 PayMe 收款頁，入到去長按「貼上」金額即搞掂！
+            </p>
+            <button id="btn-public-open-payme" class="btn btn-payme btn-block" type="button">
+              🔴 複製銀碼並打開 PayMe 過數 ↗
+            </button>
+          </div>
+
+          <!-- FPS Dynamic QR Section -->
+          <div id="public-pay-fps-box" class="pay-method-box pay-method-fps" style="display:none;">
+            <div class="pay-method-head">
+              <span class="pay-badge fps">FPS 轉數快</span>
+              <strong>掃碼自動填入銀碼（免手打）</strong>
+            </div>
+
+            <div class="pay-qr-frame">
+              <canvas id="public-pay-qr-canvas" width="240" height="240" aria-label="轉數快自動填銀碼收款 QR Code"></canvas>
+              <div id="public-pay-qr-caption" class="pay-qr-caption">已自動預設金額：HK$0.00</div>
+            </div>
+
+            <div id="public-pay-fps-meta" class="pay-fps-meta"></div>
+
+            <div class="pay-fps-actions">
+              <button id="btn-public-save-qr" class="btn btn-primary" type="button">📥 儲存 QR 圖片</button>
+              <button id="btn-public-copy-fps" class="btn btn-secondary" type="button">📋 複製 FPS 號碼</button>
+            </div>
+
+            <p class="field-hint" style="margin:10px 0 0; line-height:1.55;">
+              📱 用法：按「儲存 QR 圖片」→ 打開銀行 App（HSBC / 恒生 / 中銀 / 渣打 / ZA / Mox 等）→ 揀「轉數快掃碼」→「從相簿匯入」，<strong>收款人同銀碼會自動填好</strong>！
+            </p>
+          </div>
+
+          <!-- Meals Breakdown -->
+          <div id="public-pay-meals-box" class="pay-meals-box" style="display:none;">
+            <div class="pay-method-head" style="margin-bottom:8px;">
+              <strong>🍜 今次飯錢明細</strong>
+            </div>
+            <div id="public-pay-meals-list" class="pay-meals-list"></div>
+          </div>
+
+          <p id="public-pay-note" class="field-hint" style="text-align:center; margin:12px 0 0; display:none;"></p>
+        </div>
+      </div>
+
+      <p class="shared-footer-note">
+        由「飯腳數簿」即時產生嘅安全收款頁（純瀏覽器運算・不會上傳銀行資料・付款前請於銀行 App 核對收款人名稱及銀碼）
       </p>
     </div>
   </section>
@@ -978,6 +1056,91 @@
             </div>
           </div>
 
+          <!-- Payment Settings: PayMe PayLink + FPS Dynamic QR Code -->
+          <div class="card">
+            <div class="section-heading">
+              <h3 class="section-title">💳 收款方式設定（PayMe ＋ 轉數快 FPS 自動填銀碼）</h3>
+            </div>
+            <p class="field-hint" style="margin-top:-6px; margin-bottom:12px;">
+              設定後，發送 WhatsApp 追數訊息時會自動附上一條「專屬付款頁」連結，同時提供 PayMe 快捷跳轉（自動複製銀碼）同已預設金額嘅 FPS 轉數快 QR Code！
+            </p>
+            <div class="form-grid">
+              <div class="field">
+                <label for="setting-payme-link">PayMe 個人收款連結（PayLink）</label>
+                <input id="setting-payme-link" class="input" type="url" placeholder="https://payme.hsbc/你的ID" autocomplete="off" spellcheck="false" />
+                <span class="field-hint">打開 PayMe App →「我」→ 分享 PayLink 複製貼上。</span>
+              </div>
+
+              <div class="field">
+                <label for="setting-fps-type">轉數快（FPS）自動填銀碼 QR 收款方式</label>
+                <select id="setting-fps-type" class="select">
+                  <option value="">不啟用 FPS QR Code</option>
+                  <option value="fps_id">FPS 識別碼（7–9 位數字・最私密、唔使揀銀行）</option>
+                  <option value="mobile">香港手機號碼（8 位數字）</option>
+                  <option value="email">已登記 FPS 嘅電郵地址</option>
+                </select>
+              </div>
+
+              <div id="setting-fps-value-wrap" class="field" style="display:none;">
+                <label id="label-fps-value" for="setting-fps-value">FPS 識別碼</label>
+                <input id="setting-fps-value" class="input" type="text" placeholder="例如：100123456" autocomplete="off" spellcheck="false" />
+              </div>
+
+              <div id="setting-fps-bank-wrap" class="field" style="display:none;">
+                <label for="setting-fps-bank">FPS 收款銀行 / 電子錢包（用手機或電郵建議填選）</label>
+                <select id="setting-fps-bank" class="select">
+                  <option value="">預設收款銀行（未指定）</option>
+                  <option value="004">滙豐銀行 HSBC (004)</option>
+                  <option value="024">恒生銀行 Hang Seng (024)</option>
+                  <option value="012">中國銀行（香港）BOCHK (012)</option>
+                  <option value="003">渣打銀行 Standard Chartered (003)</option>
+                  <option value="016">星展銀行 DBS (016)</option>
+                  <option value="015">東亞銀行 BEA (015)</option>
+                  <option value="006">花旗銀行 Citibank (006)</option>
+                  <option value="020">招商永隆銀行 CMB Wing Lung (020)</option>
+                  <option value="018">中信銀行（國際）CNCBI (018)</option>
+                  <option value="028">大眾銀行 Public Bank (028)</option>
+                  <option value="035">華僑銀行 OCBC HK (035)</option>
+                  <option value="040">大新銀行 Dah Sing (040)</option>
+                  <option value="041">創興銀行 Chong Hing (041)</option>
+                  <option value="009">中國建設銀行（亞洲）CCB Asia (009)</option>
+                  <option value="072">中國工商銀行（亞洲）ICBC Asia (072)</option>
+                  <option value="387">眾安銀行 ZA Bank (387)</option>
+                  <option value="389">Mox Bank (389)</option>
+                  <option value="390">WeLab Bank (390)</option>
+                  <option value="388">Livi Bank (388)</option>
+                  <option value="391">富融銀行 Fusion Bank (391)</option>
+                  <option value="392">PAObank (392)</option>
+                  <option value="393">螞蟻銀行 Ant Bank (393)</option>
+                  <option value="395">天星銀行 Airstar (395)</option>
+                  <option value="954">PayMe (954)</option>
+                  <option value="931">AlipayHK (931)</option>
+                  <option value="930">WeChat Pay HK (930)</option>
+                  <option value="948">八達通銀包 Octopus (948)</option>
+                  <option value="935">Tap &amp; Go 拍住賞 (935)</option>
+                </select>
+                <span class="field-hint">註：根據金管局 HKQR 規格，使用手機／電郵時填選收款銀行可確保各間銀行 App 都準確掃描並自動填入銀碼。</span>
+              </div>
+
+              <div class="field">
+                <label for="setting-fps-name">付款頁顯示收款人名稱（選填，建議英文名）</label>
+                <input id="setting-fps-name" class="input" type="text" placeholder="例如：Winson（留空則用個人稱呼）" maxlength="25" />
+              </div>
+
+              <div class="field">
+                <label class="backup-check-row" for="setting-include-pay-link">
+                  <input id="setting-include-pay-link" type="checkbox" checked />
+                  <span>發送 WhatsApp 追數訊息時，自動附上「專屬付款頁」連結</span>
+                </label>
+              </div>
+
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button id="btn-save-payment-settings" class="btn btn-primary" type="button" style="flex:1;">儲存收款設定</button>
+                <button id="btn-preview-payment-page" class="btn btn-secondary" type="button">👁️ 預覽付款頁</button>
+              </div>
+            </div>
+          </div>
+
           <!-- Personal & WhatsApp Settings -->
           <div class="card">
             <div class="section-heading">
@@ -996,7 +1159,7 @@
                 </select>
               </div>
               <div class="field">
-                <label for="setting-payment-note">追數訊息結尾（可加上你嘅 PayMe 連結 / FPS 電話）</label>
+                <label for="setting-payment-note">追數訊息結尾（可加上備註或感謝句）</label>
                 <textarea id="setting-payment-note" class="textarea" placeholder="方便嘅話可以 PayMe / FPS 過數畀我，唔該晒！🙏"></textarea>
               </div>
               <button id="btn-save-profile-settings" class="btn btn-primary" type="button">儲存個人設定</button>
@@ -1084,6 +1247,21 @@
       <div class="wa-preview-box">
         <div id="wa-message-preview" class="wa-bubble"></div>
       </div>
+
+      <div id="wa-pay-tools" class="wa-pay-tools" style="display:none;">
+        <div id="wa-modal-qr-wrap" class="wa-qr-mini-wrap" style="display:none;">
+          <canvas id="wa-modal-qr-canvas" width="112" height="112" aria-label="FPS 收款 QR 預覽"></canvas>
+        </div>
+        <div class="wa-pay-tools-body">
+          <div id="wa-pay-tools-title" class="wa-pay-tools-title">💳 已附上專屬付款頁</div>
+          <div id="wa-pay-tools-sub" class="field-hint" style="margin:2px 0 8px;">同事撳入訊息連結即可用 PayMe 或 FPS 自動填銀碼過數</div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button id="btn-wa-download-qr" class="btn btn-sm btn-secondary" type="button" style="display:none;">📥 儲存 FPS QR 圖</button>
+            <a id="btn-wa-open-pay-page" class="btn btn-sm btn-outline" href="#" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">👁️ 預覽付款頁 ↗</a>
+          </div>
+        </div>
+      </div>
+
       <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
         <button id="btn-wa-copy" class="btn btn-whatsapp" type="button">一鍵複製訊息</button>
         <a id="btn-wa-open" class="btn btn-outline" href="#" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">直接開 WhatsApp</a>
@@ -1105,7 +1283,7 @@
   <!-- ==================== Toast Notification ==================== -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <script src="./config.js?v=20261221"></script>
-  <script src="./app.js?v=20261221"></script>
+  <script src="./config.js?v=20261221b"></script>
+  <script src="./app.js?v=20261221b"></script>
 </body>
 </html>

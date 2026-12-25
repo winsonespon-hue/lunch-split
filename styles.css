@@ -2382,7 +2382,9 @@ body.is-locked .auth-lock-screen {
 /* ==================== Roulette Wheel Modal & Public Shared Wheel ==================== */
 
 body.is-shared-wheel .app-shell,
-body.is-shared-wheel .auth-lock-screen {
+body.is-shared-wheel .auth-lock-screen,
+body.is-shared-wheel .public-rate-screen,
+body.is-shared-wheel .public-pay-screen {
   display: none !important;
 }
 
@@ -2426,9 +2428,12 @@ body.is-shared-wheel .shared-wheel-screen {
   position: relative;
   width: min(330px, calc(100vw - 68px));
   height: min(330px, calc(100vw - 68px));
+  max-width: 330px;
+  aspect-ratio: 1 / 1;
   margin: 14px auto 16px;
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   user-select: none;
 }
 

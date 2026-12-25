@@ -1703,12 +1703,15 @@
         payload.fb = String(data.fpsBankCode).replace(/[^\d]/g, '').slice(0, 3);
       }
     }
+    const sid = extractGasScriptId(data.gasUrl || '');
+    if (sid) payload.g = sid;
     if (Array.isArray(data.meals) && data.meals.length > 0) {
       payload.m = data.meals.slice(0, 8).map((m) => [
         String(m.date || '').slice(0, 10),
         String(m.restaurantName || '餐廳').trim().slice(0, 30),
         round2(Number(m.finalAmount ?? m.amount) || 0),
-        /^https?:\/\//i.test(String(m.receiptUrl || '').trim()) ? String(m.receiptUrl).trim() : ''
+        /^https?:\/\//i.test(String(m.receiptUrl || '').trim()) ? String(m.receiptUrl).trim() : '',
+        String(m.billId || '').trim()
       ]);
     }
     if (data.note && String(data.note).trim()) {
@@ -1739,7 +1742,7 @@
         ? obj.m
             .filter((row) => Array.isArray(row) && row.length >= 3)
             .map((row) => ({
-              billId: '',
+              billId: String(row[4] || '').trim(),
               date: String(row[0] || ''),
               restaurantName: String(row[1] || ''),
               amount: round2(Number(row[2]) || 0),
@@ -1754,6 +1757,7 @@
         fpsType,
         fpsValue,
         fpsBankCode,
+        gasUrl: buildGasUrlFromScriptId(obj.g || '') || String(DEFAULT_CFG.GAS_WEBAPP_URL || '').trim(),
         meals,
         note: String(obj.nt || '').trim()
       };
@@ -1774,6 +1778,7 @@
       fpsType: state.settings.fpsType,
       fpsValue: state.settings.fpsValue,
       fpsBankCode: state.settings.fpsBankCode,
+      gasUrl: state.settings.gasUrl,
       meals: targetMeals,
       note: state.settings.paymentNote
     });
@@ -2074,7 +2079,7 @@
     document.body.classList.remove('is-locked');
     document.body.classList.add('is-public-pay');
     const decoded = decodePayShareData(encoded);
-    renderPublicPayHub(decoded, '');
+    renderPublicPayHub(decoded, decoded ? (decoded.gasUrl || '') : '');
   }
 
   async function initPublicShortLinkMode(code, scriptIdParam = '') {
@@ -2182,6 +2187,9 @@
         lines.push('');
         lines.push(`🔗 專屬頁${featText}：`);
         lines.push(hubUrl);
+        if (hasRate) {
+          lines.push('⭐ 撳入上面條連結即可過數、睇單據，同埋順手幫今次餐廳評分（1–5星）！');
+        }
       } else if (hubStatusNote) {
         lines.push('');
         lines.push(`🔗 專屬頁${featText}：${hubStatusNote}`);

@@ -2120,6 +2120,10 @@
       if (!json.ok || !json.data || !json.data.payload) {
         throw new Error(json.message || '找不到此短連結或連結已過期');
       }
+      if (json.data.type === 'wheel') {
+        initSharedWheelModeFromData(json.data.payload);
+        return;
+      }
       renderPublicPayHub(json.data.payload, gasUrl);
     } catch (err) {
       if (loadingBox) loadingBox.style.display = 'none';
@@ -3828,7 +3832,12 @@
 
   function decodeWheelShareData(encoded) {
     try {
-      let b64 = String(encoded || '').replace(/-/g, '+').replace(/_/g, '/');
+      let b64 = String(encoded || '')
+        .replace(/\s+/g, '')
+        .replace(/[^A-Za-z0-9+/_=-]/g, '')
+        .replace(/-/g, '+')
+        .replace(/_/g, '/');
+      if (!b64) return null;
       while (b64.length % 4) b64 += '=';
       const bin = atob(b64);
       const bytes = new Uint8Array(bin.length);
@@ -3875,10 +3884,48 @@
       showToast('目前篩選條件下冇符合嘅餐廳，請先放寬地區或星級條件');
       return;
     }
-    const { url, label } = buildShareableWheelUrl(candidates);
-    const shareMsg = `🎡 今日唔知食乜好？一齊轉下呢個「${label}」（共 ${candidates.length} 間心水餐廳，抽完直接睇 OpenRice）：\n${url}`;
+    const { url: fallbackUrl, label } = buildShareableWheelUrl(candidates);
+    let shareUrl = fallbackUrl;
+    let usedShortLink = false;
+
+    if (isCloudConfigured()) {
+      try {
+        showToast('正在產生輪盤短連結…', 1800);
+        const wheelPayload = {
+          title: label,
+          restaurants: candidates.slice(0, 30).map((x) => ({
+            restaurantName: String(x.restaurantName || '').trim(),
+            district: String(x.district || '').trim(),
+            avgRating: Number(x.avgRating || 0),
+            avgMySpend: Number(x.avgMySpend || 0),
+            epay: x.epay === 'yes' ? 'yes' : x.epay === 'no' ? 'no' : ''
+          }))
+        };
+        const res = await gasPost('createShortLink', { type: 'wheel', payload: wheelPayload });
+        const code = res && res.data && res.data.code ? String(res.data.code).trim() : '';
+        if (code) {
+          const base = `${window.location.origin}${window.location.pathname}`;
+          const defaultGas = String(DEFAULT_CFG.GAS_WEBAPP_URL || '').trim();
+          const currentGas = String(state.settings.gasUrl || '').trim();
+          const scriptId = extractGasScriptId(currentGas);
+          shareUrl = (defaultGas && defaultGas === currentGas) || !scriptId
+            ? `${base}?s=${code}`
+            : `${base}?s=${code}&g=${scriptId}`;
+          usedShortLink = true;
+        }
+      } catch (e) {
+        // 離線或後端未支援時自動降級使用 ?wheel= 連結
+      }
+    }
+
+    const shareMsg = `🎡 今日唔知食乜好？一齊轉下呢個「${label}」（共 ${candidates.length} 間心水餐廳，抽完直接睇 OpenRice）：\n${shareUrl}`;
     const ok = await copyTextToClipboard(shareMsg);
-    showToast(ok ? '已複製分享輪盤連結及邀請訊息！可直接貼去 WhatsApp 群組' : '複製失敗', 3800);
+    showToast(
+      ok
+        ? (usedShortLink ? '🔗 已複製輪盤短連結及邀請訊息！可直接貼去 WhatsApp 群組' : '已複製分享輪盤連結及邀請訊息！可直接貼去 WhatsApp 群組')
+        : '複製失敗',
+      3800
+    );
   }
 
   function renderWinnerHtml(rest, { includeCopyResult = true, isShared = false } = {}) {
@@ -3955,9 +4002,10 @@
     });
   }
 
-  // ==================== Public Shared Wheel Mode (?wheel=...) ====================
+  // ==================== Public Shared Wheel Mode (?wheel=... / ?s=...) ====================
 
   let sharedWheelAllRestaurants = [];
+  let sharedWheelEventsBound = false;
   const sharedWheel = createWheelController({
     canvasId: 'shared-wheel-canvas',
     pointerId: 'shared-wheel-pointer',
@@ -3999,43 +4047,77 @@
     }
   }
 
-  function initSharedWheelMode(encodedParam) {
-    document.body.classList.remove('is-locked');
+  function initSharedWheelModeFromData(rawData) {
+    document.body.classList.remove('is-locked', 'is-public-pay', 'is-public-rate');
     document.body.classList.add('is-shared-wheel');
 
-    const decoded = decodeWheelShareData(encodedParam);
-    if (!decoded || decoded.restaurants.length === 0) {
+    const rawList = rawData && Array.isArray(rawData.restaurants) ? rawData.restaurants : [];
+    const restaurants = rawList
+      .filter((r) => r && String(r.restaurantName || '').trim())
+      .map((r) => {
+        const name = String(r.restaurantName).trim();
+        return {
+          restaurantName: name,
+          district: String(r.district || '').trim(),
+          avgRating: Number(r.avgRating || 0),
+          avgMySpend: Number(r.avgMySpend || 0),
+          epay: r.epay === 'yes' ? 'yes' : r.epay === 'no' ? 'no' : '',
+          visits: Number(r.visits || 0),
+          openRiceUrl: r.openRiceUrl || buildOpenRiceUrl(name)
+        };
+      });
+
+    if (restaurants.length === 0) {
       document.getElementById('shared-wheel-title').textContent = '輪盤連結無效或已損毀';
-      document.getElementById('shared-wheel-subtitle').textContent = '請叫分享畀你嘅同事重新複製一次完整連結。';
+      document.getElementById('shared-wheel-subtitle').textContent = '連結可能喺傳送時被截斷，請叫分享畀你嘅同事重新複製一次完整連結。';
       document.getElementById('btn-shared-wheel-spin').disabled = true;
       document.getElementById('btn-shared-wheel-spin-main').disabled = true;
+      sharedWheel.setItems([]);
       return;
     }
 
-    sharedWheelAllRestaurants = decoded.restaurants;
-    document.getElementById('shared-wheel-title').textContent = decoded.title;
-    document.getElementById('shared-wheel-subtitle').textContent = `共 ${decoded.restaurants.length} 間精選餐廳 · 撳一下轉動輪盤即刻決定！`;
+    sharedWheelAllRestaurants = restaurants;
+    document.getElementById('shared-wheel-title').textContent = String(rawData.title || '今日食乜好？幸運輪盤');
+    document.getElementById('shared-wheel-subtitle').textContent = `共 ${restaurants.length} 間精選餐廳 · 撳一下轉動輪盤即刻決定！`;
 
     // 若分享清單包含多個地區或有星級，顯示篩選器方便同事再微調
-    const districts = uniqueNames(decoded.restaurants.map((r) => r.district).filter(Boolean));
-    const hasRatings = decoded.restaurants.some((r) => r.avgRating > 0);
+    const districts = uniqueNames(restaurants.map((r) => r.district).filter(Boolean));
+    const hasRatings = restaurants.some((r) => r.avgRating > 0);
+    const filtersWrap = document.getElementById('shared-wheel-filters');
     if (districts.length > 1 || hasRatings) {
-      const filtersWrap = document.getElementById('shared-wheel-filters');
-      filtersWrap.style.display = 'grid';
+      if (filtersWrap) filtersWrap.style.display = 'grid';
       const distSel = document.getElementById('shared-picker-district');
-      distSel.innerHTML =
-        `<option value="all">全部地區（${decoded.restaurants.length} 間）</option>` +
-        districts.map((d) => `<option value="${escapeHtml(d)}">📍 ${escapeHtml(d)}</option>`).join('');
-      distSel.addEventListener('change', applySharedWheelFilters);
-      document.getElementById('shared-picker-min-rating').addEventListener('change', applySharedWheelFilters);
+      if (distSel) {
+        distSel.innerHTML =
+          `<option value="all">全部地區（${restaurants.length} 間）</option>` +
+          districts.map((d) => `<option value="${escapeHtml(d)}">📍 ${escapeHtml(d)}</option>`).join('');
+        distSel.onchange = applySharedWheelFilters;
+      }
+      const minRatingSel = document.getElementById('shared-picker-min-rating');
+      if (minRatingSel) minRatingSel.onchange = applySharedWheelFilters;
+    } else if (filtersWrap) {
+      filtersWrap.style.display = 'none';
     }
 
-    document.getElementById('btn-shared-wheel-spin').addEventListener('click', () => sharedWheel.spin());
-    document.getElementById('btn-shared-wheel-spin-main').addEventListener('click', () => sharedWheel.spin());
+    if (!sharedWheelEventsBound) {
+      sharedWheelEventsBound = true;
+      document.getElementById('btn-shared-wheel-spin')?.addEventListener('click', () => sharedWheel.spin());
+      document.getElementById('btn-shared-wheel-spin-main')?.addEventListener('click', () => sharedWheel.spin());
+      window.addEventListener('resize', () => sharedWheel.draw());
+    }
 
-    requestAnimationFrame(() => {
-      applySharedWheelFilters();
-    });
+    // 立即繪製一次，再於排版穩定及字體載入後補繪，避免手機 WebView / WhatsApp 內置瀏覽器空白
+    applySharedWheelFilters();
+    requestAnimationFrame(() => sharedWheel.draw());
+    setTimeout(() => sharedWheel.draw(), 160);
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => sharedWheel.draw()).catch(() => {});
+    }
+  }
+
+  function initSharedWheelMode(encodedParam) {
+    const decoded = decodeWheelShareData(encodedParam);
+    initSharedWheelModeFromData(decoded);
   }
 
   // ==================== Public Colleague Rating Mode (?rate=...) ====================

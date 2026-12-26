@@ -279,6 +279,85 @@ async function runTests() {
       assert(errors.length === 0, `Test 4: Zero JS errors on ?s= (${errors.join('; ')})`);
       await context.close();
     }
+
+    // ==================== TEST 5: Full Share-Wheel Button Flow -> Generated Short Link -> Spin ====================
+    {
+      const { context, page, errors } = await newTrackedPage();
+      let savedWheelPayload = null;
+
+      await page.route('https://script.google.com/macros/s/MOCK_SCRIPT/exec', async (route) => {
+        const body = JSON.parse(route.request().postData() || '{}');
+        if (body.action === 'getAllData') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              data: {
+                user: { username: 'admin', displayName: 'Winson', role: 'admin' },
+                bills: [],
+                colleagues: ['陳大文'],
+                sharedRestaurants: [
+                  { restaurantName: '壽司郎', district: '旺角', avgRating: 4.8, avgMySpend: 120, epay: 'yes', visits: 3 },
+                  { restaurantName: '敏華冰廳', district: '旺角', avgRating: 4.2, avgMySpend: 65, epay: 'yes', visits: 2 },
+                  { restaurantName: '譚仔三哥', district: '太子', avgRating: 4.5, avgMySpend: 58, epay: 'yes', visits: 4 }
+                ],
+                sharedAiEnabled: true
+              }
+            })
+          });
+        } else if (body.action === 'createShortLink') {
+          savedWheelPayload = body.payload;
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, data: { code: 'whl777', type: body.type || 'wheel' } })
+          });
+        } else if (body.action === 'getShortLink' && body.code === 'whl777') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, data: { code: 'whl777', type: 'wheel', payload: savedWheelPayload } })
+          });
+        } else {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data: {} }) });
+        }
+      });
+
+      await page.addInitScript(() => {
+        localStorage.setItem('lunchsplit_settings_v1', JSON.stringify({
+          gasUrl: 'https://script.google.com/macros/s/MOCK_SCRIPT/exec',
+          rememberDevice: true,
+          sessionToken: 'mock_token_123',
+          currentUser: { username: 'admin', displayName: 'Winson', role: 'admin' }
+        }));
+      });
+
+      await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#mob-nav-report', { state: 'visible', timeout: 5000 });
+      await page.click('#mob-nav-report');
+      await page.waitForSelector('#btn-share-wheel-link', { state: 'visible', timeout: 5000 });
+      await page.waitForTimeout(300);
+      await page.click('#btn-share-wheel-link');
+
+      await page.waitForSelector('#wa-modal.open', { state: 'visible', timeout: 5000 });
+      await page.waitForFunction(
+        () => (document.getElementById('wa-message-preview')?.textContent || '').includes('?s=whl777&g=MOCK_SCRIPT'),
+        { timeout: 5000 }
+      );
+      const waHref = await page.locator('#btn-wa-open').getAttribute('href');
+      const previewHref = await page.locator('#btn-wa-open-pay-page').getAttribute('href');
+      assert(waHref.startsWith('https://api.whatsapp.com/send?text='), 'Test 5: Direct WhatsApp share link generated');
+      assert(previewHref.includes('?s=whl777&g=MOCK_SCRIPT'), `Test 5: Wheel preview link uses short link (${previewHref})`);
+
+      // Open the generated colleague link and spin!
+      await page.goto(previewHref, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#shared-wheel-screen', { state: 'visible', timeout: 5000 });
+      await page.click('#btn-shared-wheel-spin-main');
+      await page.waitForSelector('#shared-wheel-winner.visible', { timeout: 10000 });
+      assert(errors.length === 0, `Test 5: Zero JS errors in full share-wheel flow (${errors.join('; ')})`);
+      await context.close();
+    }
   } finally {
     await browser.close();
     server.close();

@@ -1025,10 +1025,59 @@
             </div>
           </div>
 
+          <!-- Admin-Only Shared Backend AI Key (Hidden in Apps Script ScriptProperties) -->
+          <div id="admin-shared-ai-card" class="card" style="display:none;">
+            <div class="section-heading">
+              <h3 class="section-title">👑 管理員・團隊共用 AI Key（後端隱藏，同事免填即用）</h3>
+            </div>
+            <p class="field-hint" style="margin-top:-6px; margin-bottom:10px;">
+              設定後，API Key 會加密隱藏存於你嘅 Google Apps Script 後台（<strong>絕唔會寫入 GitHub 或網頁程式碼</strong>）。所有已登入同事唔使填任何 Key 就可以直接影單 AI 識別！
+            </p>
+            <div id="admin-shared-ai-status" class="status-box" style="margin-bottom:12px;">正在讀取後端設定…</div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="admin-shared-ai-provider">共用 AI 供應商</label>
+                <select id="admin-shared-ai-provider" class="select">
+                  <option value="openrouter">OpenRouter（推薦・支援免費自動分流）</option>
+                  <option value="custom">自訂 OpenAI 相容端點（智譜 Z.ai / 通義千問等）</option>
+                  <option value="gemini">Google Gemini API</option>
+                </select>
+              </div>
+
+              <div id="admin-shared-ai-endpoint-wrap" class="field" style="display:none;">
+                <label for="admin-shared-ai-endpoint">共用自訂 Endpoint URL（/chat/completions）</label>
+                <input id="admin-shared-ai-endpoint" class="input" type="url" placeholder="https://api.z.ai/api/paas/v4/chat/completions" autocomplete="off" />
+              </div>
+
+              <div class="field">
+                <label for="admin-shared-ai-key">共用 API Key（只寫入後端，永不回傳明文）</label>
+                <input id="admin-shared-ai-key" class="input" type="password" placeholder="貼入新 API Key（留空則維持現有後端 Key）" autocomplete="off" />
+              </div>
+
+              <div class="field">
+                <label for="admin-shared-ai-model">共用視覺模型 ID</label>
+                <input id="admin-shared-ai-model" class="input" type="text" placeholder="例如：openrouter/free 或 glm-4.6v-flash" autocomplete="off" />
+              </div>
+
+              <div class="field">
+                <label for="admin-shared-ai-limit">每人每日識別次數上限（0 = 不限）</label>
+                <input id="admin-shared-ai-limit" class="input" type="number" min="0" max="500" value="30" />
+              </div>
+
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button id="btn-save-admin-shared-ai" class="btn btn-primary" type="button" style="flex:1;">🔒 安全存入後端</button>
+                <button id="btn-clear-admin-shared-ai" class="btn btn-outline" type="button">移除共用 Key</button>
+              </div>
+            </div>
+          </div>
+
           <!-- AI Vision OCR Settings (OpenRouter / Gemini / Custom) -->
           <div class="card">
             <div class="section-heading">
-              <h3 class="section-title">AI 單據識別設定（支援 OpenRouter 香港直連）</h3>
+              <h3 class="section-title">AI 單據識別設定（個人可選）</h3>
+            </div>
+            <div id="shared-ai-badge" class="status-box ok" style="display:none; margin-bottom:12px;">
+              ✅ 管理員已啟用「團隊共用 AI 識別」，你唔使填 API Key 都可以直接影單！（如想用自己 Key 亦可照填）
             </div>
             <div class="form-grid">
               <div class="field">
@@ -1313,6 +1362,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="./config.js?v=20261225a"></script>
-  <script src="./app.js?v=20261225b"></script>
+  <script src="./app.js?v=20261226a"></script>
 </body>
 </html>

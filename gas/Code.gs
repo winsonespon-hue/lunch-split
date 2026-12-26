@@ -362,6 +362,16 @@ function setupSheets() {
   Logger.log('工作表（含 Users 多帳號表）及 Receipt_Images 資料夾初始化完成！');
 }
 
+/**
+ * 一鍵授權自動備份觸發器（ScriptApp）並立即同步已儲存嘅備份排程。
+ */
+function authorizeBackupTriggers() {
+  const cfg = readBackupConfig();
+  const res = syncScheduledBackupTrigger(cfg);
+  Logger.log('自動備份觸發器授權及同步完成：' + JSON.stringify({ autoEnabled: cfg.autoEnabled, frequency: cfg.frequency, hour: cfg.hour, triggerActive: res.triggerActive }));
+  return res;
+}
+
 function getConfiguredPasscode() {
   const prop = PropertiesService.getScriptProperties().getProperty('PASSCODE');
   return prop ? prop : DEFAULT_PASSCODE;
@@ -2593,7 +2603,7 @@ function handleAdminSaveBackupSettings(payload, currentUser) {
     });
     triggerActive = trigRes.triggerActive;
   } catch (err) {
-    triggerWarning = '設定已儲存，但自動排程觸發器權限尚未授權：請喺 Apps Script 編輯器手動執行一次 setupSheets 或 runScheduledFullBackup 完成授權。（' + (err && err.message ? err.message : String(err)) + '）';
+    triggerWarning = '設定已儲存，但自動排程觸發器權限尚未授權：請喺 Apps Script 編輯器揀選 authorizeBackupTriggers 並按「執行」完成一次性授權。（' + (err && err.message ? err.message : String(err)) + '）';
   }
 
   appendAuditLog(

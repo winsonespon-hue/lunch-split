@@ -6,10 +6,19 @@ on:
     paths:
       - 'gas/**'
   workflow_dispatch:
+    inputs:
+      rollback_version:
+        description: '可選：輸入舊版本編號即一鍵回滾（留空代表正常部署最新版 gas/Code.gs）'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   deploy-gas:
-    name: Push & Deploy Apps Script Web App
+    name: Push, Deploy & Health-Check Apps Script
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -49,18 +58,56 @@ jobs:
           printf '%s' "$CLASP_RC_JSON" > "$HOME/.clasprc.json"
           printf '{"scriptId":"%s","rootDir":"."}\n' "$GAS_SCRIPT_ID" > gas/.clasp.json
 
-      - name: Push gas/Code.gs to Google Apps Script
-        if: steps.check_secrets.outputs.ready == 'true'
+      - name: Push gas/Code.gs to Google Apps Script (normal deploy)
+        if: steps.check_secrets.outputs.ready == 'true' && inputs.rollback_version == ''
         working-directory: gas
         run: clasp push --force
 
-      - name: Update existing Web App Deployment (keeps same /exec URL)
-        if: steps.check_secrets.outputs.ready == 'true' && secrets.GAS_DEPLOYMENT_ID != ''
+      - name: Deploy new version onto existing Web App URL
+        if: steps.check_secrets.outputs.ready == 'true' && inputs.rollback_version == '' && secrets.GAS_DEPLOYMENT_ID != ''
         working-directory: gas
         env:
           GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
         run: |
           clasp deploy -i "$GAS_DEPLOYMENT_ID" -d "Auto-deploy from GitHub (${GITHUB_SHA::7})"
+          echo "--- Recent Apps Script Versions (for rollback reference) ---"
+          clasp versions | tail -n 8 || true
+
+      - name: One-Click Rollback to specified Apps Script version
+        if: steps.check_secrets.outputs.ready == 'true' && inputs.rollback_version != ''
+        working-directory: gas
+        env:
+          GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
+          ROLLBACK_VER: ${{ inputs.rollback_version }}
+        run: |
+          if [ -z "$GAS_DEPLOYMENT_ID" ]; then
+            echo "❌ 缺少 GAS_DEPLOYMENT_ID Secret，無法執行一鍵回滾。"
+            exit 1
+          fi
+          if ! [[ "$ROLLBACK_VER" =~ ^[0-9]+$ ]]; then
+            echo "❌ rollback_version 必須為純數字版本編號（例如：12）。"
+            exit 1
+          fi
+          echo "⏪ Rolling back Web App deployment to version $ROLLBACK_VER ..."
+          clasp deploy -i "$GAS_DEPLOYMENT_ID" -V "$ROLLBACK_VER" -d "Rollback to v$ROLLBACK_VER via GitHub Actions"
+
+      - name: Post-Deploy Web App Health Check
+        if: steps.check_secrets.outputs.ready == 'true' && secrets.GAS_DEPLOYMENT_ID != ''
+        env:
+          GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
+        run: |
+          EXEC_URL="https://script.google.com/macros/s/${GAS_DEPLOYMENT_ID}/exec"
+          echo "🩺 Checking live Web App health..."
+          BODY=$(curl -fsSL --max-time 25 "$EXEC_URL")
+          echo "$BODY" | node -e '
+            const fs = require("fs");
+            const txt = fs.readFileSync(0, "utf8").trim();
+            const parsed = JSON.parse(txt);
+            if (!parsed || typeof parsed !== "object") {
+              throw new Error("Invalid JSON response");
+            }
+            console.log("✅ Health check passed (valid JSON response).");
+          '
 
       - name: Clean up credentials
         if: always()

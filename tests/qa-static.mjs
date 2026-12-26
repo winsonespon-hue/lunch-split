@@ -100,6 +100,7 @@ if (fs.existsSync(deployYmlPath)) {
   const deployYml = fs.readFileSync(deployYmlPath, 'utf8');
   assert(deployYml.includes('permissions:'), 'deploy-gas.yml declares explicit least-privilege permissions');
   assert(!/^\s*pull_request\s*:/m.test(deployYml), 'deploy-gas.yml does NOT trigger on pull_request (protects secrets)');
+  assert(!/^\s*if:.*\bsecrets\./m.test(deployYml), 'deploy-gas.yml does NOT use secrets.* directly in step if: expressions');
 }
 
 if (process.exitCode && process.exitCode !== 0) {

@@ -31,12 +31,18 @@ jobs:
         env:
           HAS_RC: ${{ secrets.CLASP_RC_JSON != '' }}
           HAS_SCRIPT_ID: ${{ secrets.GAS_SCRIPT_ID != '' }}
+          HAS_DEPLOY_ID: ${{ secrets.GAS_DEPLOYMENT_ID != '' }}
         run: |
           if [ "$HAS_RC" != "true" ] || [ "$HAS_SCRIPT_ID" != "true" ]; then
             echo "⚠️ 尚未喺 GitHub Secrets 設定 CLASP_RC_JSON 或 GAS_SCRIPT_ID，暫時跳過自動部署。"
             echo "ready=false" >> "$GITHUB_OUTPUT"
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$HAS_DEPLOY_ID" = "true" ]; then
+            echo "has_deploy_id=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_deploy_id=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Setup Node.js 22
@@ -64,7 +70,7 @@ jobs:
         run: clasp push --force
 
       - name: Deploy new version onto existing Web App URL
-        if: steps.check_secrets.outputs.ready == 'true' && inputs.rollback_version == '' && secrets.GAS_DEPLOYMENT_ID != ''
+        if: steps.check_secrets.outputs.ready == 'true' && inputs.rollback_version == '' && steps.check_secrets.outputs.has_deploy_id == 'true'
         working-directory: gas
         env:
           GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
@@ -92,7 +98,7 @@ jobs:
           clasp deploy -i "$GAS_DEPLOYMENT_ID" -V "$ROLLBACK_VER" -d "Rollback to v$ROLLBACK_VER via GitHub Actions"
 
       - name: Post-Deploy Web App Health Check
-        if: steps.check_secrets.outputs.ready == 'true' && secrets.GAS_DEPLOYMENT_ID != ''
+        if: steps.check_secrets.outputs.ready == 'true' && steps.check_secrets.outputs.has_deploy_id == 'true'
         env:
           GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
         run: |

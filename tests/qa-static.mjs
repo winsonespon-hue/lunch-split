@@ -55,7 +55,11 @@ const requiredIds = [
   'wa-modal',
   'wa-opt-hub-link',
   'wa-opt-inline-receipt',
-  'wa-message-preview'
+  'wa-message-preview',
+  'shared-ai-badge',
+  'admin-shared-ai-card',
+  'admin-shared-ai-key',
+  'btn-save-admin-shared-ai'
 ];
 
 for (const id of requiredIds) {

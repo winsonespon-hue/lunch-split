@@ -50,6 +50,9 @@
     adminAuditLogsLoaded: false,
     adminBackupStatus: null,
     adminBackupLoaded: false,
+    sharedAiEnabled: false,
+    adminSharedAiStatus: null,
+    adminSharedAiLoaded: false,
     colleagues: loadColleagues(),
     bills: loadBills(),
     sharedRestaurants: loadSharedRestaurants(),
@@ -491,6 +494,9 @@
           state.sharedRestaurants = res.data.sharedRestaurants;
           saveSharedRestaurantsLocal();
         }
+        if (typeof res.data.sharedAiEnabled === 'boolean') {
+          state.sharedAiEnabled = res.data.sharedAiEnabled;
+        }
       }
       setSyncIndicator('ok', '雲端已同步');
       renderAll();
@@ -845,12 +851,17 @@
           parsed = await callGeminiDirect(payload.base64, payload.mimeType);
         }
       } else {
+        showOcrBanner('正在使用「團隊共用 AI（後端安全通道）」識別單據，請稍候…', { loading: true });
         const res = await gasPost('ocrReceipt', {
           imageBase64: payload.base64,
           mimeType: payload.mimeType,
-          model
+          model,
+          promptText: buildReceiptOcrPrompt()
         });
         parsed = res.data;
+        if (parsed && parsed._usedModel) {
+          usedModel = parsed._sharedAi ? `團隊共用 ${parsed._usedModel}` : parsed._usedModel;
+        }
       }
 
       applyOcrResultToDraft(parsed);
@@ -4916,6 +4927,19 @@
       }
     }
 
+    const sharedAiCard = document.getElementById('admin-shared-ai-card');
+    if (sharedAiCard) {
+      sharedAiCard.style.display = isAdmin ? 'block' : 'none';
+      if (isAdmin) {
+        renderAdminSharedAiPanel();
+      }
+    }
+
+    const sharedBadge = document.getElementById('shared-ai-badge');
+    if (sharedBadge) {
+      sharedBadge.style.display = state.sharedAiEnabled ? 'block' : 'none';
+    }
+
     const statusBox = document.getElementById('cloud-status-box');
     if (isCloudConfigured()) {
       statusBox.className = 'status-box ok';
@@ -5399,6 +5423,117 @@
     }
   }
 
+  // ==================== Admin Shared Backend AI Key ====================
+
+  function syncAdminSharedAiEndpointVisibility() {
+    const prov = document.getElementById('admin-shared-ai-provider')?.value || 'openrouter';
+    const wrap = document.getElementById('admin-shared-ai-endpoint-wrap');
+    if (wrap) wrap.style.display = prov === 'custom' ? 'flex' : 'none';
+  }
+
+  function renderAdminSharedAiPanel() {
+    const statusBox = document.getElementById('admin-shared-ai-status');
+    const provEl = document.getElementById('admin-shared-ai-provider');
+    const epEl = document.getElementById('admin-shared-ai-endpoint');
+    const modelEl = document.getElementById('admin-shared-ai-model');
+    const limitEl = document.getElementById('admin-shared-ai-limit');
+    if (!statusBox) return;
+
+    const st = state.adminSharedAiStatus;
+    if (!st) {
+      statusBox.className = 'status-box';
+      statusBox.textContent = '尚未讀取後端共用 AI 狀態…';
+      syncAdminSharedAiEndpointVisibility();
+      return;
+    }
+
+    if (provEl) provEl.value = st.provider || 'openrouter';
+    if (epEl) epEl.value = st.endpoint || '';
+    if (modelEl) modelEl.value = st.model || '';
+    if (limitEl) limitEl.value = String(st.dailyLimit ?? 30);
+    syncAdminSharedAiEndpointVisibility();
+
+    if (st.configured) {
+      statusBox.className = 'status-box ok';
+      statusBox.innerHTML = `✅ <strong>已啟用團隊共用 AI（後端隱藏）</strong><br />供應商：<code>${escapeHtml(st.provider)}</code> · 模型：<code>${escapeHtml(st.model)}</code> · Key：<code>${escapeHtml(st.keyPreview || '已設定')}</code> · 每人每日上限：${st.dailyLimit === 0 ? '不限' : `${st.dailyLimit} 次`}`;
+    } else {
+      statusBox.className = 'status-box warn';
+      statusBox.textContent = '尚未設定後端共用 API Key（貼入 Key 並按「安全存入後端」後，所有同事即可免填 Key 直接影單）。';
+    }
+  }
+
+  async function loadAdminSharedAiStatus(silent = true) {
+    if (!isCloudConfigured() || state.currentUser?.role !== 'admin') return;
+    try {
+      const res = await gasPost('adminGetSharedAiStatus');
+      state.adminSharedAiStatus = res.data || null;
+      state.adminSharedAiLoaded = true;
+      state.sharedAiEnabled = Boolean(res.data && res.data.configured);
+      renderAdminSharedAiPanel();
+      const badge = document.getElementById('shared-ai-badge');
+      if (badge) badge.style.display = state.sharedAiEnabled ? 'block' : 'none';
+    } catch (err) {
+      const statusBox = document.getElementById('admin-shared-ai-status');
+      if (statusBox) {
+        statusBox.className = 'status-box warn';
+        statusBox.textContent = `後端尚未更新團隊共用 AI 支援（請先將最新 Code_複製用.txt 更新到 Apps Script）：${err.message}`;
+      }
+      if (!silent) showToast(`讀取共用 AI 設定失敗：${err.message}`, 4000);
+    }
+  }
+
+  async function handleSaveAdminSharedAi(clearKey = false) {
+    if (!isCloudConfigured() || state.currentUser?.role !== 'admin') return;
+    if (clearKey && !window.confirm('確定要移除後端隱藏嘅團隊共用 AI Key 嗎？（移除後同事需填寫個人 Key 先可用 AI 影單）')) {
+      return;
+    }
+
+    const provider = document.getElementById('admin-shared-ai-provider')?.value || 'openrouter';
+    const endpoint = (document.getElementById('admin-shared-ai-endpoint')?.value || '').trim();
+    const apiKey = (document.getElementById('admin-shared-ai-key')?.value || '').trim();
+    const model = (document.getElementById('admin-shared-ai-model')?.value || '').trim();
+    const dailyLimit = Number(document.getElementById('admin-shared-ai-limit')?.value || 30);
+
+    if (!clearKey && provider === 'custom' && !endpoint) {
+      showToast('揀自訂端點時請填寫 Endpoint URL');
+      return;
+    }
+
+    const btn = document.getElementById(clearKey ? 'btn-clear-admin-shared-ai' : 'btn-save-admin-shared-ai');
+    const origText = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = clearKey ? '移除中…' : '存入後端中…';
+    }
+
+    try {
+      const res = await gasPost('adminSaveSharedAiConfig', {
+        provider,
+        endpoint,
+        apiKey,
+        model,
+        dailyLimit,
+        clearKey
+      });
+      state.adminSharedAiStatus = res.data || null;
+      state.adminSharedAiLoaded = true;
+      state.sharedAiEnabled = Boolean(res.data && res.data.configured);
+      const keyInput = document.getElementById('admin-shared-ai-key');
+      if (keyInput) keyInput.value = '';
+      renderAdminSharedAiPanel();
+      const badge = document.getElementById('shared-ai-badge');
+      if (badge) badge.style.display = state.sharedAiEnabled ? 'block' : 'none';
+      showToast(clearKey ? '已移除後端團隊共用 AI Key' : '🔒 已安全存入 Apps Script 後台！所有同事依家免填 Key 即用');
+    } catch (err) {
+      showToast(`儲存失敗：${err.message}`, 4500);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText;
+      }
+    }
+  }
+
   // ==================== Navigation & Modals ====================
 
   function switchView(viewName) {
@@ -5413,6 +5548,7 @@
       if (!state.adminUsersLoaded) loadAdminUsers(true);
       if (!state.adminBackupLoaded) loadAdminBackupStatus(true);
       if (!state.adminAuditLogsLoaded) loadAdminAuditLogs(true);
+      if (!state.adminSharedAiLoaded) loadAdminSharedAiStatus(true);
     }
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
@@ -5939,6 +6075,9 @@
     document.getElementById('btn-change-password')?.addEventListener('click', handleChangePassword);
     document.getElementById('btn-admin-refresh-users')?.addEventListener('click', () => loadAdminUsers(false));
     document.getElementById('btn-admin-refresh-backup')?.addEventListener('click', () => loadAdminBackupStatus(false));
+    document.getElementById('admin-shared-ai-provider')?.addEventListener('change', syncAdminSharedAiEndpointVisibility);
+    document.getElementById('btn-save-admin-shared-ai')?.addEventListener('click', () => handleSaveAdminSharedAi(false));
+    document.getElementById('btn-clear-admin-shared-ai')?.addEventListener('click', () => handleSaveAdminSharedAi(true));
     document.getElementById('btn-backup-drive-now')?.addEventListener('click', handleRunDriveBackupNow);
     document.getElementById('btn-backup-download-local')?.addEventListener('click', handleDownloadFullBackupLocal);
     document.getElementById('btn-save-backup-settings')?.addEventListener('click', handleSaveBackupSettings);

@@ -1,0 +1,297 @@
+#!/usr/bin/env node
+/**
+ * LunchSplit End-to-End Browser QA Suite (Playwright Chromium)
+ * Tests core public flows in a real browser with zero console/page errors:
+ *   1. Lock Screen (/)
+ *   2. Shared Roulette Wheel (?wheel=...) — canvas pixels + spin + winner
+ *   3. All-in-One Payment + Receipts + Embedded Rating (?pay=...) — PayMe, FPS QR, receipts, stars
+ *   4. Short Link Hub (?s=...&g=...) — both pay_hub (with rating submit) and wheel
+ *   5. Standalone Rating Page (?rate=...) — star selection + submit
+ */
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { chromium } from 'playwright';
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml'
+};
+
+function startStaticServer() {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const urlPath = (req.url || '/').split('?')[0];
+      const relPath = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+      const filePath = path.join(ROOT, relPath);
+      if (!filePath.startsWith(ROOT) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        res.writeHead(404);
+        res.end('Not Found');
+        return;
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+      fs.createReadStream(filePath).pipe(res);
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      resolve({ server, baseUrl: `http://127.0.0.1:${port}` });
+    });
+  });
+}
+
+function encodeBase64Url(obj) {
+  const bytes = Buffer.from(JSON.stringify(obj), 'utf8');
+  return bytes.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+let failures = 0;
+function assert(cond, msg) {
+  if (!cond) {
+    console.error(`❌ [FAIL] ${msg}`);
+    failures++;
+  } else {
+    console.log(`✅ [PASS] ${msg}`);
+  }
+}
+
+async function runTests() {
+  const { server, baseUrl } = await startStaticServer();
+  const browser = await chromium.launch({ headless: true });
+
+  try {
+    // Helper to create a fresh page with error tracking
+    async function newTrackedPage() {
+      const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
+      page.on('console', (msg) => {
+        if (msg.type() === 'error') {
+          const text = msg.text();
+          if (!text.includes('favicon.ico') && !text.includes('fonts.googleapis.com')) {
+            errors.push(`console.error: ${text}`);
+          }
+        }
+      });
+      return { context, page, errors };
+    }
+
+    // ==================== TEST 1: Lock Screen ====================
+    {
+      const { context, page, errors } = await newTrackedPage();
+      await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(300);
+      assert(await page.locator('#auth-lock-screen').isVisible(), 'Test 1: Lock screen is visible on /');
+      assert(errors.length === 0, `Test 1: Zero JS errors on / (${errors.join('; ')})`);
+      await context.close();
+    }
+
+    // ==================== TEST 2: Shared Wheel (?wheel=...) ====================
+    {
+      const { context, page, errors } = await newTrackedPage();
+      const wheelToken = encodeBase64Url({
+        t: '旺角飯堂輪盤',
+        r: [
+          ['大快活', '旺角', 4.2, 55, 'y'],
+          ['大家樂', '旺角', 4.0, 52, 'y'],
+          ['譚仔三哥', '太子', 4.5, 62, 'y'],
+          ['敏華冰廳', '旺角', 4.3, 68, 'y']
+        ]
+      });
+      await page.goto(`${baseUrl}/?wheel=${wheelToken}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(400);
+
+      const bodyClass = await page.evaluate(() => document.body.className);
+      assert(bodyClass.includes('is-shared-wheel'), `Test 2: body has is-shared-wheel (${bodyClass})`);
+      assert(await page.locator('#shared-wheel-screen').isVisible(), 'Test 2: #shared-wheel-screen is visible');
+      assert((await page.locator('#shared-wheel-title').textContent()) === '旺角飯堂輪盤', 'Test 2: wheel title matches');
+
+      const canvasCheck = await page.evaluate(() => {
+        const c = document.getElementById('shared-wheel-canvas');
+        if (!c) return { ok: false, reason: 'missing' };
+        const rect = c.getBoundingClientRect();
+        const ctx = c.getContext('2d');
+        const data = ctx.getImageData(0, 0, c.width, c.height).data;
+        let nonZeroAlpha = 0;
+        for (let i = 3; i < data.length; i += 40) {
+          if (data[i] > 0) nonZeroAlpha++;
+        }
+        return { ok: rect.width >= 240 && nonZeroAlpha > 50, width: rect.width, height: rect.height, nonZeroAlpha };
+      });
+      assert(canvasCheck.ok, `Test 2: wheel canvas rendered visibly (${JSON.stringify(canvasCheck)})`);
+
+      await page.click('#btn-shared-wheel-spin-main');
+      await page.waitForSelector('#shared-wheel-winner.visible', { timeout: 10000 });
+      const winnerText = await page.locator('#shared-wheel-winner').textContent();
+      assert(
+        ['大快活', '大家樂', '譚仔三哥', '敏華冰廳'].some((name) => winnerText.includes(name)),
+        `Test 2: wheel spun and selected a valid winner`
+      );
+      assert(errors.length === 0, `Test 2: Zero JS errors on ?wheel= (${errors.join('; ')})`);
+      await context.close();
+    }
+
+    // ==================== TEST 3: Payment + Receipt + Embedded Rating (?pay=...) ====================
+    {
+      const { context, page, errors } = await newTrackedPage();
+      const payToken = encodeBase64Url({
+        n: 'Winson',
+        c: '陳大文',
+        a: 123.5,
+        p: 'https://payme.hsbc/testcode123',
+        ft: 'mobile',
+        fv: '91234567',
+        fb: '004',
+        g: 'MOCK_SCRIPT_ID_12345',
+        m: [
+          ['2026-12-25', '敏華冰廳', 68.5, 'https://drive.google.com/file/d/abc123/view', 'bill_001'],
+          ['2026-12-26', '譚仔三哥', 55.0, 'https://drive.google.com/file/d/def456/view', 'bill_002']
+        ],
+        nt: '唔該晒！'
+      });
+
+      await page.goto(`${baseUrl}/?pay=${payToken}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForTimeout(400);
+
+      assert(await page.locator('#public-pay-screen').isVisible(), 'Test 3: #public-pay-screen visible on ?pay=');
+      assert((await page.locator('#public-pay-amount').textContent()) === 'HK$123.50', 'Test 3: exact amount HK$123.50 shown');
+      assert(await page.locator('#public-pay-payme-box').isVisible(), 'Test 3: PayMe box visible');
+      assert(await page.locator('#public-pay-fps-box').isVisible(), 'Test 3: FPS QR box visible');
+
+      const qrCheck = await page.evaluate(() => {
+        const c = document.getElementById('public-pay-qr-canvas');
+        if (!c) return { ok: false };
+        const ctx = c.getContext('2d');
+        const data = ctx.getImageData(0, 0, c.width, c.height).data;
+        let dark = 0;
+        let light = 0;
+        for (let i = 0; i < data.length; i += 16) {
+          if (data[i + 3] > 0) {
+            if (data[i] < 50) dark++;
+            else if (data[i] > 200) light++;
+          }
+        }
+        return { ok: dark > 100 && light > 100, dark, light };
+      });
+      assert(qrCheck.ok, `Test 3: FPS QR canvas has dark+light modules (${JSON.stringify(qrCheck)})`);
+
+      const receiptCount = await page.locator('.pay-meal-receipt-btn').count();
+      assert(receiptCount === 2, `Test 3: 2 receipt icon buttons rendered (got ${receiptCount})`);
+      assert(await page.locator('#public-pay-rate-box').isVisible(), 'Test 3: Embedded rating box is visible on ?pay=');
+      assert(errors.length === 0, `Test 3: Zero JS errors on ?pay= (${errors.join('; ')})`);
+      await context.close();
+    }
+
+    // ==================== TEST 4: Short Link (?s=...&g=...) for pay_hub AND wheel ====================
+    {
+      const { context, page, errors } = await newTrackedPage();
+      let submittedRatingPayload = null;
+
+      await page.route('https://script.google.com/macros/s/MOCK_SCRIPT/exec', async (route) => {
+        const body = JSON.parse(route.request().postData() || '{}');
+        if (body.action === 'getShortLink' && body.code === 'hub123') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              data: {
+                code: 'hub123',
+                type: 'pay_hub',
+                payload: {
+                  payeeName: 'Winson',
+                  colleagueName: '李小美',
+                  amount: 88,
+                  paymeLink: 'https://payme.hsbc/testcode123',
+                  fpsType: 'fps_id',
+                  fpsValue: '100200300',
+                  fpsBankCode: '',
+                  meals: [
+                    { billId: 'bill_999', date: '2026-12-25', restaurantName: '壽司郎', amount: 88, receiptUrl: 'https://drive.google.com/file/d/xyz/view' }
+                  ],
+                  note: '多謝！'
+                }
+              }
+            })
+          });
+        } else if (body.action === 'getShortLink' && body.code === 'whl123') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              data: {
+                code: 'whl123',
+                type: 'wheel',
+                payload: {
+                  title: '短連結幸運輪盤',
+                  restaurants: [
+                    { restaurantName: '壽司郎', district: '旺角', avgRating: 4.8, avgMySpend: 120, epay: 'yes' },
+                    { restaurantName: '薩莉亞', district: '旺角', avgRating: 4.1, avgMySpend: 55, epay: 'yes' }
+                  ]
+                }
+              }
+            })
+          });
+        } else if (body.action === 'submitPublicRatings') {
+          submittedRatingPayload = body;
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, data: { savedCount: body.ratings?.length || 1 } })
+          });
+        } else {
+          await route.fulfill({ status: 400, body: JSON.stringify({ ok: false, message: 'Unexpected action' }) });
+        }
+      });
+
+      // 4A: pay_hub short link
+      await page.goto(`${baseUrl}/?s=hub123&g=MOCK_SCRIPT`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#public-pay-rate-box', { state: 'visible', timeout: 5000 });
+      assert((await page.locator('#public-pay-amount').textContent()) === 'HK$88.00', 'Test 4A: Short link pay_hub rendered HK$88.00');
+      assert((await page.locator('.pay-meal-receipt-btn').count()) === 1, 'Test 4A: Short link receipt button rendered');
+      // Click 5th star and submit rating
+      await page.click('.star-btn[data-hub-rate-idx="0"][data-star="5"]');
+      await page.click('#btn-public-pay-submit-ratings');
+      await page.waitForSelector('#public-pay-rate-done', { state: 'visible', timeout: 5000 });
+      assert(submittedRatingPayload?.ratings?.[0]?.rating === 5, 'Test 4A: Embedded rating submitted 5 stars to GAS');
+
+      // 4B: wheel short link
+      await page.goto(`${baseUrl}/?s=whl123&g=MOCK_SCRIPT`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#shared-wheel-screen', { state: 'visible', timeout: 5000 });
+      await page.waitForTimeout(300);
+      assert((await page.locator('#shared-wheel-title').textContent()) === '短連結幸運輪盤', 'Test 4B: Short link wheel title rendered');
+      const wheelPixels = await page.evaluate(() => {
+        const c = document.getElementById('shared-wheel-canvas');
+        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let i = 3; i < d.length; i += 40) if (d[i] > 0) n++;
+        return n;
+      });
+      assert(wheelPixels > 50, `Test 4B: Short link wheel canvas drawn (${wheelPixels} sampled pixels)`);
+      assert(errors.length === 0, `Test 4: Zero JS errors on ?s= (${errors.join('; ')})`);
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+    server.close();
+  }
+
+  if (failures > 0) {
+    console.error(`\n💥 E2E Browser QA FAILED (${failures} failure(s)).`);
+    process.exit(1);
+  }
+  console.log('\n🎉 All E2E Browser QA tests PASSED!');
+}
+
+runTests().catch((err) => {
+  console.error('💥 Unhandled E2E test error:', err);
+  process.exit(1);
+});

@@ -3903,48 +3903,114 @@
       showToast('目前篩選條件下冇符合嘅餐廳，請先放寬地區或星級條件');
       return;
     }
-    const { url: fallbackUrl, label } = buildShareableWheelUrl(candidates);
-    let shareUrl = fallbackUrl;
-    let usedShortLink = false;
 
-    if (isCloudConfigured()) {
-      try {
-        showToast('正在產生輪盤短連結…', 1800);
-        const wheelPayload = {
-          title: label,
-          restaurants: candidates.slice(0, 30).map((x) => ({
-            restaurantName: String(x.restaurantName || '').trim(),
-            district: String(x.district || '').trim(),
-            avgRating: Number(x.avgRating || 0),
-            avgMySpend: Number(x.avgMySpend || 0),
-            epay: x.epay === 'yes' ? 'yes' : x.epay === 'no' ? 'no' : ''
-          }))
-        };
-        const res = await gasPost('createShortLink', { type: 'wheel', payload: wheelPayload });
-        const code = res && res.data && res.data.code ? String(res.data.code).trim() : '';
-        if (code) {
-          const base = `${window.location.origin}${window.location.pathname}`;
-          const defaultGas = String(DEFAULT_CFG.GAS_WEBAPP_URL || '').trim();
-          const currentGas = String(state.settings.gasUrl || '').trim();
-          const scriptId = extractGasScriptId(currentGas);
-          shareUrl = (defaultGas && defaultGas === currentGas) || !scriptId
-            ? `${base}?s=${code}`
-            : `${base}?s=${code}&g=${scriptId}`;
-          usedShortLink = true;
-        }
-      } catch (e) {
-        // 離線或後端未支援時自動降級使用 ?wheel= 連結
+    const { url: fallbackUrl, label } = buildShareableWheelUrl(candidates);
+    const canCreateShort = isCloudConfigured();
+    const seq = ++waShortLinkSeq;
+
+    // 關閉輪盤彈窗（如開啟中）並切換至分享預覽彈窗（解決手機等待短連結後瀏覽器封鎖自動複製問題）
+    document.getElementById('wheel-modal')?.classList.remove('open');
+    currentWaModalState = null;
+    currentWaQrContext = null;
+
+    const optBar = document.querySelector('#wa-modal .wa-opt-bar');
+    if (optBar) optBar.style.display = 'none';
+    const qrWrap = document.getElementById('wa-modal-qr-wrap');
+    const dlQrBtn = document.getElementById('btn-wa-download-qr');
+    if (qrWrap) qrWrap.style.display = 'none';
+    if (dlQrBtn) dlQrBtn.style.display = 'none';
+
+    const modalTitleEl = document.getElementById('wa-modal-title');
+    if (modalTitleEl) modalTitleEl.textContent = `🎡 分享餐廳輪盤：${label}`;
+
+    const applyWheelSharePreview = (url, { isShort = false, pending = false, failed = false } = {}) => {
+      const shareMsg = `🎡 今日唔知食乜好？一齊轉下呢個「${label}」（共 ${candidates.length} 間心水餐廳，抽完直接睇 OpenRice）：\n${url}`;
+      state.currentWaMessage = shareMsg;
+
+      const previewEl = document.getElementById('wa-message-preview');
+      if (previewEl) previewEl.textContent = shareMsg;
+
+      const waOpenEl = document.getElementById('btn-wa-open');
+      if (waOpenEl) waOpenEl.href = `https://api.whatsapp.com/send?text=${encodeURIComponent(shareMsg)}`;
+
+      const payTools = document.getElementById('wa-pay-tools');
+      const openPayEl = document.getElementById('btn-wa-open-pay-page');
+      const titleEl = document.getElementById('wa-pay-tools-title');
+      const subEl = document.getElementById('wa-pay-tools-sub');
+
+      if (payTools) payTools.style.display = 'flex';
+      if (openPayEl) {
+        openPayEl.href = url;
+        openPayEl.textContent = '👁️ 預覽輪盤頁 ↗';
+        openPayEl.style.display = 'inline-flex';
       }
+      if (titleEl) {
+        if (isShort) {
+          titleEl.textContent = `🔗 已產生輪盤短連結（共 ${candidates.length} 間餐廳）`;
+        } else if (pending) {
+          titleEl.textContent = `⏳ 正在產生輪盤短連結（共 ${candidates.length} 間餐廳）…`;
+        } else {
+          titleEl.textContent = `🎡 輪盤連結已就緒（共 ${candidates.length} 間餐廳）`;
+        }
+      }
+      if (subEl) {
+        if (isShort) {
+          subEl.textContent = '可直接按下方「直接開 WhatsApp」發送，或「一鍵複製訊息」貼落群組';
+        } else if (failed) {
+          subEl.textContent = '已自動使用離線輪盤連結，可直接按「直接開 WhatsApp」或「一鍵複製訊息」';
+        } else {
+          subEl.textContent = '同事免登入撳入即轉輪盤；你亦可先按「預覽輪盤頁」試轉';
+        }
+      }
+    };
+
+    applyWheelSharePreview(fallbackUrl, { isShort: false, pending: canCreateShort });
+    document.getElementById('wa-modal')?.classList.add('open');
+
+    if (!canCreateShort) {
+      copyTextToClipboard(state.currentWaMessage).then((ok) => {
+        if (ok) showToast('已複製輪盤邀請訊息！亦可直接按「直接開 WhatsApp」');
+      });
+      return;
     }
 
-    const shareMsg = `🎡 今日唔知食乜好？一齊轉下呢個「${label}」（共 ${candidates.length} 間心水餐廳，抽完直接睇 OpenRice）：\n${shareUrl}`;
-    const ok = await copyTextToClipboard(shareMsg);
-    showToast(
-      ok
-        ? (usedShortLink ? '🔗 已複製輪盤短連結及邀請訊息！可直接貼去 WhatsApp 群組' : '已複製分享輪盤連結及邀請訊息！可直接貼去 WhatsApp 群組')
-        : '複製失敗',
-      3800
-    );
+    try {
+      const wheelPayload = {
+        title: label,
+        restaurants: candidates.slice(0, 30).map((x) => ({
+          restaurantName: String(x.restaurantName || '').trim(),
+          district: String(x.district || '').trim(),
+          avgRating: Number(x.avgRating || 0),
+          avgMySpend: Number(x.avgMySpend || 0),
+          epay: x.epay === 'yes' ? 'yes' : x.epay === 'no' ? 'no' : ''
+        }))
+      };
+      const res = await gasPost('createShortLink', { type: 'wheel', payload: wheelPayload });
+      if (waShortLinkSeq !== seq) return;
+      const code = res && res.data && res.data.code ? String(res.data.code).trim() : '';
+      if (code) {
+        const base = `${window.location.origin}${window.location.pathname}`;
+        const defaultGas = String(DEFAULT_CFG.GAS_WEBAPP_URL || '').trim();
+        const currentGas = String(state.settings.gasUrl || '').trim();
+        const scriptId = extractGasScriptId(currentGas);
+        const shortUrl = (defaultGas && defaultGas === currentGas) || !scriptId
+          ? `${base}?s=${code}`
+          : `${base}?s=${code}&g=${scriptId}`;
+        applyWheelSharePreview(shortUrl, { isShort: true, pending: false });
+        const copied = await copyTextToClipboard(state.currentWaMessage);
+        showToast(
+          copied
+            ? '🔗 已產生輪盤短連結並複製！可直接貼去 WhatsApp'
+            : '🔗 輪盤短連結已就緒！請按「直接開 WhatsApp」或「一鍵複製訊息」',
+          3500
+        );
+      } else {
+        applyWheelSharePreview(fallbackUrl, { isShort: false, pending: false, failed: true });
+      }
+    } catch (e) {
+      if (waShortLinkSeq !== seq) return;
+      applyWheelSharePreview(fallbackUrl, { isShort: false, pending: false, failed: true });
+    }
   }
 
   function renderWinnerHtml(rest, { includeCopyResult = true, isShared = false } = {}) {
@@ -5632,6 +5698,11 @@
     const includePaid = person.unpaidCount === 0;
     const targetMeals = includePaid ? person.meals : person.meals.filter((m) => !m.paid);
     const total = round2(targetMeals.reduce((acc, m) => acc + m.finalAmount, 0));
+
+    const optBar = document.querySelector('#wa-modal .wa-opt-bar');
+    if (optBar) optBar.style.display = 'flex';
+    const openPayEl = document.getElementById('btn-wa-open-pay-page');
+    if (openPayEl) openPayEl.textContent = '👁️ 預覽專屬頁 ↗';
 
     document.getElementById('wa-modal-title').textContent = `追數訊息：${colleagueName}`;
 

@@ -1,0 +1,81 @@
+#!/usr/bin/env node
+/**
+ * LunchSplit Static & Security QA Gate
+ * Runs syntax validation, DOM integrity checks, and secret-leak checks.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+
+function assert(cond, msg) {
+  if (!cond) {
+    console.error(`❌ [FAIL] ${msg}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`✅ [PASS] ${msg}`);
+  }
+}
+
+// 1. JS syntax checks
+for (const file of ['app.js', 'config.js']) {
+  const full = path.join(ROOT, file);
+  try {
+    execFileSync(process.execPath, ['--check', full], { stdio: 'pipe' });
+    assert(true, `JavaScript syntax valid: ${file}`);
+  } catch (err) {
+    assert(false, `JavaScript syntax error in ${file}: ${err.stderr?.toString() || err.message}`);
+  }
+}
+
+// 2. HTML required DOM IDs check
+const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+const requiredIds = [
+  'auth-lock-screen',
+  'shared-wheel-screen',
+  'shared-wheel-canvas',
+  'btn-shared-wheel-spin',
+  'btn-shared-wheel-spin-main',
+  'shared-wheel-winner',
+  'public-pay-screen',
+  'public-pay-loading',
+  'public-pay-error',
+  'public-pay-content',
+  'public-pay-payme-box',
+  'public-pay-fps-box',
+  'public-pay-qr-canvas',
+  'public-pay-meals-box',
+  'public-pay-meals-list',
+  'public-pay-rate-box',
+  'public-pay-rate-list',
+  'btn-public-pay-submit-ratings',
+  'public-pay-rate-done',
+  'public-rate-screen',
+  'wa-modal',
+  'wa-opt-hub-link',
+  'wa-opt-inline-receipt',
+  'wa-message-preview'
+];
+
+for (const id of requiredIds) {
+  const present = html.includes(`id="${id}"`);
+  assert(present, `index.html contains required element #${id}`);
+}
+
+// 3. Secret leak check in public files
+const configJs = fs.readFileSync(path.join(ROOT, 'config.js'), 'utf8');
+const secretPatterns = [
+  { name: 'OpenRouter API Key', re: /sk-or-v1-[A-Za-z0-9]{20,}/ },
+  { name: 'Google AI API Key', re: /AIzaSy[A-Za-z0-9_-]{20,}/ },
+  { name: 'OpenAI API Key', re: /sk-[A-Za-z0-9]{32,}/ }
+];
+for (const { name, re } of secretPatterns) {
+  assert(!re.test(configJs), `No ${name} leaked in config.js`);
+}
+
+if (process.exitCode && process.exitCode !== 0) {
+  console.error('\n💥 Static QA Gate FAILED.');
+  process.exit(1);
+}
+console.log('\n🎉 All Static QA Gate checks PASSED!');

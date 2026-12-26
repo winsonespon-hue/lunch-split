@@ -1,0 +1,33 @@
+name: QA Gate (Automated Pre-Deploy Tests)
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  qa-gate:
+    name: Static & E2E Browser QA
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run Static & Security QA Gate
+        run: node tests/qa-static.mjs
+
+      - name: Install Playwright & Chromium
+        run: |
+          npm init -y > /dev/null 2>&1 || true
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Run E2E Browser QA Suite (Mobile Viewport)
+        run: node tests/e2e-browser.mjs

@@ -18,7 +18,7 @@ function assert(cond, msg) {
   }
 }
 
-// 1. JS syntax checks
+// 1. JS & Apps Script syntax checks
 for (const file of ['app.js', 'config.js']) {
   const full = path.join(ROOT, file);
   try {
@@ -26,6 +26,16 @@ for (const file of ['app.js', 'config.js']) {
     assert(true, `JavaScript syntax valid: ${file}`);
   } catch (err) {
     assert(false, `JavaScript syntax error in ${file}: ${err.stderr?.toString() || err.message}`);
+  }
+}
+
+const gasFile = path.join(ROOT, 'gas', 'Code.gs');
+if (fs.existsSync(gasFile)) {
+  try {
+    execFileSync(process.execPath, ['--check'], { input: fs.readFileSync(gasFile, 'utf8'), stdio: ['pipe', 'pipe', 'pipe'] });
+    assert(true, 'Google Apps Script syntax valid: gas/Code.gs');
+  } catch (err) {
+    assert(false, `Syntax error in gas/Code.gs: ${err.stderr?.toString() || err.message}`);
   }
 }
 

@@ -1,0 +1,67 @@
+name: Auto-Deploy Google Apps Script (clasp)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'gas/**'
+  workflow_dispatch:
+
+jobs:
+  deploy-gas:
+    name: Push & Deploy Apps Script Web App
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Check required GitHub Secrets
+        id: check_secrets
+        env:
+          HAS_RC: ${{ secrets.CLASP_RC_JSON != '' }}
+          HAS_SCRIPT_ID: ${{ secrets.GAS_SCRIPT_ID != '' }}
+        run: |
+          if [ "$HAS_RC" != "true" ] || [ "$HAS_SCRIPT_ID" != "true" ]; then
+            echo "⚠️ 尚未喺 GitHub Secrets 設定 CLASP_RC_JSON 或 GAS_SCRIPT_ID，暫時跳過自動部署。"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Setup Node.js 22
+        if: steps.check_secrets.outputs.ready == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install @google/clasp
+        if: steps.check_secrets.outputs.ready == 'true'
+        run: npm install -g @google/clasp
+
+      - name: Write clasp credentials and project config
+        if: steps.check_secrets.outputs.ready == 'true'
+        env:
+          CLASP_RC_JSON: ${{ secrets.CLASP_RC_JSON }}
+          GAS_SCRIPT_ID: ${{ secrets.GAS_SCRIPT_ID }}
+        run: |
+          printf '%s' "$CLASP_RC_JSON" > "$HOME/.clasprc.json"
+          printf '{"scriptId":"%s","rootDir":"."}\n' "$GAS_SCRIPT_ID" > gas/.clasp.json
+
+      - name: Push gas/Code.gs to Google Apps Script
+        if: steps.check_secrets.outputs.ready == 'true'
+        working-directory: gas
+        run: clasp push --force
+
+      - name: Update existing Web App Deployment (keeps same /exec URL)
+        if: steps.check_secrets.outputs.ready == 'true' && secrets.GAS_DEPLOYMENT_ID != ''
+        working-directory: gas
+        env:
+          GAS_DEPLOYMENT_ID: ${{ secrets.GAS_DEPLOYMENT_ID }}
+        run: |
+          clasp deploy -i "$GAS_DEPLOYMENT_ID" -d "Auto-deploy from GitHub (${GITHUB_SHA::7})"
+
+      - name: Clean up credentials
+        if: always()
+        run: rm -f "$HOME/.clasprc.json" gas/.clasp.json

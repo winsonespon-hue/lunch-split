@@ -77,15 +77,29 @@ for (const id of requiredIds) {
   assert(present, `index.html contains required element #${id}`);
 }
 
-// 3. Secret leak check in public files
-const configJs = fs.readFileSync(path.join(ROOT, 'config.js'), 'utf8');
+// 3. Secret leak check in public files (config.js + gas/Code.gs)
+const secretScanFiles = ['config.js', path.join('gas', 'Code.gs')];
 const secretPatterns = [
   { name: 'OpenRouter API Key', re: /sk-or-v1-[A-Za-z0-9]{20,}/ },
   { name: 'Google AI API Key', re: /AIzaSy[A-Za-z0-9_-]{20,}/ },
-  { name: 'OpenAI API Key', re: /sk-[A-Za-z0-9]{32,}/ }
+  { name: 'OpenAI API Key', re: /sk-[A-Za-z0-9]{32,}/ },
+  { name: 'Google OAuth Refresh Token', re: /1\/\/0[A-Za-z0-9_-]{20,}/ }
 ];
-for (const { name, re } of secretPatterns) {
-  assert(!re.test(configJs), `No ${name} leaked in config.js`);
+for (const rel of secretScanFiles) {
+  const full = path.join(ROOT, rel);
+  if (!fs.existsSync(full)) continue;
+  const content = fs.readFileSync(full, 'utf8');
+  for (const { name, re } of secretPatterns) {
+    assert(!re.test(content), `No ${name} leaked in ${rel}`);
+  }
+}
+
+// 4. Deploy workflow security checks
+const deployYmlPath = path.join(ROOT, '.github', 'workflows', 'deploy-gas.yml');
+if (fs.existsSync(deployYmlPath)) {
+  const deployYml = fs.readFileSync(deployYmlPath, 'utf8');
+  assert(deployYml.includes('permissions:'), 'deploy-gas.yml declares explicit least-privilege permissions');
+  assert(!/^\s*pull_request\s*:/m.test(deployYml), 'deploy-gas.yml does NOT trigger on pull_request (protects secrets)');
 }
 
 if (process.exitCode && process.exitCode !== 0) {

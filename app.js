@@ -4830,14 +4830,94 @@
     }
   }
 
+  async function handleSaveAccountEmail() {
+    if (!isCloudConfigured()) {
+      showToast('請先連接雲端後端先可以儲存重設電郵');
+      return;
+    }
+    const emailEl = document.getElementById('setting-account-email');
+    const email = (emailEl?.value || '').trim().toLowerCase();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showToast('請輸入有效嘅電郵地址（例如 name@gmail.com）');
+      return;
+    }
+    const btn = document.getElementById('btn-save-account-email');
+    const orig = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '儲存中…';
+    }
+    try {
+      const res = await gasPost('saveAccountRecovery', { email });
+      if (res.data && res.data.user) {
+        state.currentUser = res.data.user;
+        saveSettingsLocal();
+      }
+      renderSettings();
+      showToast(email ? `✅ 已綁定重設密碼電郵：${email}` : '已清除綁定電郵');
+    } catch (err) {
+      showToast(`儲存失敗：${err.message}`, 4000);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+  }
+
+  async function handleGenerateRecoveryCode() {
+    if (!isCloudConfigured()) {
+      showToast('請先連接雲端後端先可以產生個人復原碼');
+      return;
+    }
+    if (state.currentUser?.hasRecoveryCode) {
+      const ok = window.confirm('你已經有一組個人復原碼。重新產生會令舊復原碼即時失效，確定要產生新嘅嗎？');
+      if (!ok) return;
+    }
+    const btn = document.getElementById('btn-generate-recovery-code');
+    const orig = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '產生中…';
+    }
+    try {
+      const res = await gasPost('saveAccountRecovery', { generateRecoveryCode: true });
+      if (res.data && res.data.user) {
+        state.currentUser = res.data.user;
+        saveSettingsLocal();
+      }
+      const code = res.data && res.data.recoveryCode ? String(res.data.recoveryCode) : '';
+      renderSettings();
+      const box = document.getElementById('recovery-code-display');
+      const valEl = document.getElementById('recovery-code-value');
+      if (box && valEl && code) {
+        valEl.textContent = code;
+        box.style.display = 'block';
+      }
+      showToast('🔑 已產生全新個人復原碼！請即刻複製並妥善保存', 4200);
+    } catch (err) {
+      showToast(`產生復原碼失敗：${err.message}`, 4000);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+  }
+
   async function handleAdminCreateUser() {
     const username = document.getElementById('admin-new-username').value.trim().toLowerCase();
     const displayName = document.getElementById('admin-new-displayname').value.trim();
+    const email = (document.getElementById('admin-new-email')?.value || '').trim().toLowerCase();
     const password = document.getElementById('admin-new-password').value;
     const role = document.getElementById('admin-new-role').value;
 
     if (!/^[a-z0-9_.-]{2,30}$/.test(username)) {
       showToast('帳號名稱須為 2–30 位英文小寫、數字或符號 (._-)');
+      return;
+    }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showToast('重設電郵格式不正確');
       return;
     }
     if (password.length < 6) {
@@ -4853,11 +4933,14 @@
       await gasPost('adminCreateUser', {
         username,
         displayName: displayName || username,
+        email,
         password,
         role
       });
       document.getElementById('admin-new-username').value = '';
       document.getElementById('admin-new-displayname').value = '';
+      const emailEl = document.getElementById('admin-new-email');
+      if (emailEl) emailEl.value = '';
       document.getElementById('admin-new-password').value = '';
       document.getElementById('admin-new-role').value = 'user';
       showToast(`已成功建立帳號「${username}」！`);
@@ -4965,6 +5048,21 @@
         roleEl.textContent = '訪客';
         roleEl.className = 'account-role-pill role-user';
         unameEl.textContent = '帳號：—';
+      }
+    }
+
+    const recEmailEl = document.getElementById('setting-account-email');
+    if (recEmailEl && user) {
+      recEmailEl.value = user.email || '';
+    }
+    const recStatusEl = document.getElementById('recovery-code-status');
+    if (recStatusEl) {
+      if (user && user.hasRecoveryCode) {
+        recStatusEl.className = 'status-box ok';
+        recStatusEl.textContent = '✅ 已啟用個人復原碼（忘記密碼時可於登入頁直接重設）';
+      } else {
+        recStatusEl.className = 'status-box warn';
+        recStatusEl.textContent = '尚未產生個人復原碼（建議產生並記低作雙重後備）';
       }
     }
 
@@ -6144,6 +6242,14 @@
     });
 
     document.getElementById('btn-change-password')?.addEventListener('click', handleChangePassword);
+    document.getElementById('btn-save-account-email')?.addEventListener('click', handleSaveAccountEmail);
+    document.getElementById('btn-generate-recovery-code')?.addEventListener('click', handleGenerateRecoveryCode);
+    document.getElementById('btn-copy-recovery-code')?.addEventListener('click', async () => {
+      const code = document.getElementById('recovery-code-value')?.textContent || '';
+      if (!code) return;
+      const ok = await copyTextToClipboard(code);
+      showToast(ok ? `已複製個人復原碼：${code}` : '無法自動複製，請長按選取文字複製');
+    });
     document.getElementById('btn-admin-refresh-users')?.addEventListener('click', () => loadAdminUsers(false));
     document.getElementById('btn-admin-refresh-backup')?.addEventListener('click', () => loadAdminBackupStatus(false));
     document.getElementById('admin-shared-ai-provider')?.addEventListener('change', syncAdminSharedAiEndpointVisibility);
@@ -6501,6 +6607,21 @@
       await handleUnlockSubmit();
     });
 
+    document.getElementById('btn-open-forgot-password')?.addEventListener('click', () => {
+      toggleForgotPanel(true);
+    });
+    document.getElementById('btn-back-to-login')?.addEventListener('click', () => {
+      toggleForgotPanel(false);
+    });
+    document.querySelectorAll('.forgot-tab[data-forgot-method]').forEach((btn) => {
+      btn.addEventListener('click', () => setForgotMethod(btn.dataset.forgotMethod));
+    });
+    document.getElementById('btn-send-reset-otp')?.addEventListener('click', handleSendResetOtp);
+    document.getElementById('auth-forgot-panel')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await handleCompleteForgotReset();
+    });
+
     ['mobile-lock-btn', 'desktop-lock-btn'].forEach((id) => {
       document.getElementById(id)?.addEventListener('click', () => {
         lockApp(false);
@@ -6516,7 +6637,198 @@
     });
   }
 
-  // ==================== Auth Lock Gate ====================
+  // ==================== Auth Lock Gate & Self-Service Forgot Password ====================
+
+  let currentForgotMethod = 'otp';
+
+  function showForgotStatus(msg) {
+    const box = document.getElementById('forgot-status-box');
+    if (!box) return;
+    if (msg) {
+      box.textContent = msg;
+      box.style.display = 'block';
+    } else {
+      box.textContent = '';
+      box.style.display = 'none';
+    }
+  }
+
+  function setForgotMethod(method) {
+    currentForgotMethod = method === 'recovery' ? 'recovery' : 'otp';
+    document.querySelectorAll('.forgot-tab[data-forgot-method]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.forgotMethod === currentForgotMethod);
+    });
+    const sendRow = document.getElementById('forgot-otp-send-row');
+    const codeLabel = document.getElementById('label-forgot-code');
+    const codeInput = document.getElementById('forgot-code');
+    if (sendRow) sendRow.style.display = currentForgotMethod === 'otp' ? 'flex' : 'none';
+    if (codeLabel) {
+      codeLabel.textContent = currentForgotMethod === 'recovery' ? '個人復原碼（Recovery Code）' : '電郵 6 位數驗證碼';
+    }
+    if (codeInput) {
+      codeInput.value = '';
+      codeInput.placeholder = currentForgotMethod === 'recovery' ? '例如：LS-ABCD-EFGH-JKLM' : '輸入電郵收到嘅 6 位數字';
+    }
+    showLockError('');
+    showForgotStatus('');
+  }
+
+  function toggleForgotPanel(showForgot) {
+    const loginForm = document.getElementById('auth-lock-form');
+    const forgotForm = document.getElementById('auth-forgot-panel');
+    if (!loginForm || !forgotForm) return;
+    showLockError('');
+    showForgotStatus('');
+
+    if (showForgot) {
+      loginForm.style.display = 'none';
+      forgotForm.style.display = 'grid';
+      const loginUname = (document.getElementById('lock-username')?.value || '').trim();
+      const idInput = document.getElementById('forgot-identifier');
+      if (idInput && !idInput.value.trim() && loginUname) {
+        idInput.value = loginUname;
+      }
+      document.getElementById('forgot-code').value = '';
+      document.getElementById('forgot-new-pass').value = '';
+      document.getElementById('forgot-confirm-pass').value = '';
+      setForgotMethod(currentForgotMethod);
+      setTimeout(() => idInput?.focus(), 50);
+    } else {
+      forgotForm.style.display = 'none';
+      loginForm.style.display = 'grid';
+      setTimeout(() => document.getElementById('lock-passcode')?.focus(), 50);
+    }
+  }
+
+  function getLockGasUrl() {
+    return (
+      document.getElementById('lock-gas-url')?.value ||
+      state.settings.gasUrl ||
+      DEFAULT_CFG.GAS_WEBAPP_URL ||
+      ''
+    ).trim();
+  }
+
+  async function postPublicAuthAction(url, bodyObj) {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(bodyObj),
+      redirect: 'follow'
+    });
+    if (!resp.ok) throw new Error(`HTTP 錯誤 ${resp.status}`);
+    const text = await resp.text();
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch (e) {
+      throw new Error('無法解析後端回應，請確認 Apps Script Web App 網址正確');
+    }
+    if (!json.ok) {
+      throw new Error(json.message || json.error || '操作失敗');
+    }
+    return json;
+  }
+
+  async function handleSendResetOtp() {
+    const url = getLockGasUrl();
+    const identifier = (document.getElementById('forgot-identifier')?.value || '').trim();
+    if (!url) {
+      showLockError('請先返回填寫 Apps Script Web App URL（以 /exec 結尾）。');
+      return;
+    }
+    if (!identifier) {
+      showLockError('請輸入你嘅帳號名稱或已綁定電郵。');
+      return;
+    }
+
+    const btn = document.getElementById('btn-send-reset-otp');
+    const orig = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '正在寄出驗證碼…';
+    }
+    showLockError('');
+    showForgotStatus('');
+
+    try {
+      const json = await postPublicAuthAction(url, {
+        action: 'requestPasswordReset',
+        identifier
+      });
+      const masked = json.data?.maskedEmail || '已綁定電郵';
+      showForgotStatus(`✅ 已寄出 6 位數驗證碼至 ${masked}（15 分鐘內有效），請檢查收件箱或垃圾郵件！`);
+      document.getElementById('forgot-code')?.focus();
+    } catch (err) {
+      showLockError(err.message || '寄送驗證碼失敗');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+  }
+
+  async function handleCompleteForgotReset() {
+    const url = getLockGasUrl();
+    const identifier = (document.getElementById('forgot-identifier')?.value || '').trim();
+    const code = (document.getElementById('forgot-code')?.value || '').trim();
+    const newPassword = document.getElementById('forgot-new-pass')?.value || '';
+    const confirmPassword = document.getElementById('forgot-confirm-pass')?.value || '';
+
+    if (!url) {
+      showLockError('請先返回填寫 Apps Script Web App URL（以 /exec 結尾）。');
+      return;
+    }
+    if (!identifier) {
+      showLockError('請輸入帳號名稱或已綁定電郵。');
+      return;
+    }
+    if (!code) {
+      showLockError(currentForgotMethod === 'recovery' ? '請輸入個人復原碼。' : '請輸入電郵收到嘅 6 位數驗證碼。');
+      return;
+    }
+    if (newPassword.length < 6) {
+      showLockError('新密碼至少需要 6 個字元。');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      showLockError('兩次輸入嘅新密碼不一致。');
+      return;
+    }
+
+    const btn = document.getElementById('btn-submit-forgot-reset');
+    const orig = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '正在重設密碼…';
+    }
+    showLockError('');
+
+    try {
+      const json = await postPublicAuthAction(url, {
+        action: 'completePasswordReset',
+        identifier,
+        method: currentForgotMethod,
+        code,
+        newPassword
+      });
+      const resetUname = json.data?.username || '';
+      toggleForgotPanel(false);
+      if (resetUname) {
+        const unameEl = document.getElementById('lock-username');
+        if (unameEl) unameEl.value = resetUname;
+      }
+      showToast(json.data?.message || '✅ 密碼已重設成功！請使用新密碼登入', 4800);
+    } catch (err) {
+      showLockError(err.message || '重設密碼失敗');
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+  }
 
   function showLockError(msg) {
     const box = document.getElementById('lock-error-box');
@@ -6531,6 +6843,12 @@
   }
 
   function renderLockScreen(errorMsg = '') {
+    const loginForm = document.getElementById('auth-lock-form');
+    const forgotForm = document.getElementById('auth-forgot-panel');
+    if (loginForm) loginForm.style.display = 'grid';
+    if (forgotForm) forgotForm.style.display = 'none';
+    showForgotStatus('');
+
     const hasUrl = Boolean(state.settings.gasUrl && state.settings.gasUrl.trim());
     document.getElementById('lock-gas-url').value = state.settings.gasUrl || '';
     const usernameInput = document.getElementById('lock-username');

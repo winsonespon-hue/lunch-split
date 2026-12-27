@@ -177,6 +177,36 @@ function doPost(e) {
       return jsonResponse({ ok: true, message: '已登出' });
     }
 
+    // 3b. 忘記密碼：寄送電郵 6 位數驗證碼（公開入口・具冷卻與次數限制）
+    if (action === 'requestPasswordReset') {
+      const resetLock = LockService.getScriptLock();
+      if (!resetLock.tryLock(20000)) {
+        return jsonResponse({ ok: false, error: 'LOCK_TIMEOUT', message: '系統忙碌中，請稍後重試' });
+      }
+      try {
+        ensureSheetsInitialized();
+        const resetRes = handleRequestPasswordReset(payload);
+        return jsonResponse({ ok: true, data: resetRes });
+      } finally {
+        resetLock.releaseLock();
+      }
+    }
+
+    // 3c. 忘記密碼：以電郵驗證碼或個人復原碼完成重設（公開入口・防暴力破解）
+    if (action === 'completePasswordReset') {
+      const resetLock = LockService.getScriptLock();
+      if (!resetLock.tryLock(20000)) {
+        return jsonResponse({ ok: false, error: 'LOCK_TIMEOUT', message: '系統忙碌中，請稍後重試' });
+      }
+      try {
+        ensureSheetsInitialized();
+        const doneRes = handleCompletePasswordReset(payload);
+        return jsonResponse({ ok: true, data: doneRes });
+      } finally {
+        resetLock.releaseLock();
+      }
+    }
+
     // 4. 其餘所有操作必須驗證 Session Token
     ensureSheetsInitialized();
     const auth = authenticateSession(payload);
@@ -286,6 +316,10 @@ function doPost(e) {
           const changed = handleChangePassword(payload, currentUser);
           return jsonResponse({ ok: true, data: changed });
         }
+        case 'saveAccountRecovery': {
+          const rec = handleSaveAccountRecovery(payload, currentUser);
+          return jsonResponse({ ok: true, data: rec });
+        }
         case 'adminCreateUser': {
           if (currentUser.role !== 'admin') {
             return jsonResponse({ ok: false, error: 'FORBIDDEN', message: '只有管理員可以建立新帳號' });
@@ -372,6 +406,15 @@ function authorizeBackupTriggers() {
   return res;
 }
 
+/**
+ * 一鍵授權忘記密碼寄信權限（MailApp / script.send_mail）。
+ */
+function authorizeEmailReset() {
+  const remaining = MailApp.getRemainingDailyQuota();
+  Logger.log('電郵驗證碼寄信授權完成！今日剩餘可寄信額度：' + remaining);
+  return { remainingDailyQuota: remaining };
+}
+
 function getConfiguredPasscode() {
   const prop = PropertiesService.getScriptProperties().getProperty('PASSCODE');
   return prop ? prop : DEFAULT_PASSCODE;
@@ -389,7 +432,9 @@ function ensureSheetsInitialized() {
     'sessionToken',
     'sessionExpiresAt',
     'createdAt',
-    'updatedAt'
+    'updatedAt',
+    'email',
+    'recoveryHash'
   ]);
 
   ensureSheetWithHeaders(ss, SHEET_BILLS, [
@@ -602,11 +647,30 @@ function timingSafeEqual(a, b) {
   return diff === 0;
 }
 
+function normalizeEmail(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s) || s.length > 120) return '';
+  return s;
+}
+
+function maskEmail(email) {
+  const s = normalizeEmail(email);
+  if (!s) return '';
+  const parts = s.split('@');
+  const local = parts[0];
+  const domain = parts[1];
+  const maskedLocal = local.length <= 2 ? local[0] + '*' : local.slice(0, 2) + '***' + local.slice(-1);
+  return maskedLocal + '@' + domain;
+}
+
 function sanitizeUser(user) {
   return {
     username: user.username,
     displayName: user.displayName || user.username,
-    role: user.role === 'admin' ? 'admin' : 'user'
+    role: user.role === 'admin' ? 'admin' : 'user',
+    email: user.email || '',
+    hasRecoveryCode: Boolean(user.recoveryHash)
   };
 }
 
@@ -630,7 +694,9 @@ function getAllUserRecords() {
       sessionToken: String(row[5] || '').trim(),
       sessionExpiresAt: String(row[6] || '').trim(),
       createdAt: String(row[7] || ''),
-      updatedAt: String(row[8] || '')
+      updatedAt: String(row[8] || ''),
+      email: normalizeEmail(row[9] || ''),
+      recoveryHash: String(row[10] || '').trim()
     });
   }
   return out;
@@ -854,6 +920,270 @@ function handleChangePassword(payload, currentUser) {
   };
 }
 
+// ==================== 忘記密碼：電郵 6 位數驗證碼 ＋ 個人復原碼雙保險 ====================
+
+function normalizeRecoveryCode(raw) {
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function generateFormattedRecoveryCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const seg = function () {
+    let s = '';
+    for (let i = 0; i < 4; i++) {
+      s += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return s;
+  };
+  return 'LS-' + seg() + '-' + seg() + '-' + seg();
+}
+
+function findActiveUserByIdentifier(identifier) {
+  const raw = String(identifier || '').trim().toLowerCase();
+  if (!raw) return null;
+  const users = getAllUserRecords();
+  for (let i = 0; i < users.length; i++) {
+    const u = users[i];
+    if (!u.active) continue;
+    if (u.username === raw || (u.email && u.email === raw)) {
+      return u;
+    }
+  }
+  return null;
+}
+
+function handleSaveAccountRecovery(payload, currentUser) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_USERS);
+  const nowIso = new Date().toISOString();
+  const changes = [];
+  let newRecoveryCode = '';
+
+  if (payload.email !== undefined) {
+    const rawEmail = String(payload.email || '').trim();
+    if (rawEmail) {
+      const cleanEmail = normalizeEmail(rawEmail);
+      if (!cleanEmail) {
+        throw new Error('電郵地址格式不正確');
+      }
+      const allUsers = getAllUserRecords();
+      if (allUsers.some(function (u) { return u.username !== currentUser.username && u.email === cleanEmail; })) {
+        throw new Error('此電郵已被其他帳號綁定，請改用另一個電郵');
+      }
+      sheet.getRange(currentUser.rowIndex, 10).setValue(cleanEmail);
+      currentUser.email = cleanEmail;
+      changes.push('email');
+    } else {
+      sheet.getRange(currentUser.rowIndex, 10).setValue('');
+      currentUser.email = '';
+      changes.push('clearEmail');
+    }
+  }
+
+  if (payload.generateRecoveryCode) {
+    newRecoveryCode = generateFormattedRecoveryCode();
+    const norm = normalizeRecoveryCode(newRecoveryCode);
+    const hashed = hashPassword(norm);
+    sheet.getRange(currentUser.rowIndex, 11).setValue(hashed);
+    currentUser.recoveryHash = hashed;
+    changes.push('recoveryCode');
+  }
+
+  sheet.getRange(currentUser.rowIndex, 9).setValue(nowIso);
+  appendAuditLog(currentUser.username, 'saveAccountRecovery', 'SUCCESS', changes.join(', ') || 'noop');
+
+  return {
+    user: sanitizeUser(currentUser),
+    recoveryCode: newRecoveryCode
+  };
+}
+
+function handleRequestPasswordReset(payload) {
+  const identifier = String((payload && payload.identifier) || '').trim().toLowerCase();
+  if (!identifier) {
+    throw new Error('請輸入你嘅帳號名稱或已綁定電郵');
+  }
+
+  const cache = CacheService.getScriptCache();
+  const rateKey = 'pwd_reset_cd_' + sha256Hex(identifier).slice(0, 16);
+  if (cache.get(rateKey)) {
+    throw new Error('剛剛已寄出驗證碼，請稍等 60 秒後再試');
+  }
+
+  const hourKey = 'pwd_reset_hr_' + sha256Hex(identifier).slice(0, 16);
+  const hourCount = Number(cache.get(hourKey) || '0') || 0;
+  if (hourCount >= 5) {
+    throw new Error('1 小時內請求次數過多，請稍後再試或改用「個人復原碼」重設');
+  }
+
+  const user = findActiveUserByIdentifier(identifier);
+  if (!user || !user.email) {
+    appendAuditLog(identifier.slice(0, 40), 'requestPasswordReset', 'FAILED', '找不到帳號或尚未綁定電郵');
+    throw new Error('此帳號尚未綁定電郵（或找不到此帳號）。你可以改用「個人復原碼」重設，或聯絡管理員協助重設。');
+  }
+
+  const otp = String(Math.floor(100000 + Math.random() * 900000));
+  const expiresAt = Date.now() + 15 * 60 * 1000;
+  const otpRecord = {
+    hash: hashPassword(otp),
+    expiresAt: expiresAt,
+    attempts: 0
+  };
+
+  try {
+    const subject = '【飯腳數簿】重設密碼驗證碼：' + otp;
+    const body = [
+      'Hi ' + (user.displayName || user.username) + '，',
+      '',
+      '我們收到你嘅「飯腳數簿」重設密碼請求。',
+      '',
+      '你嘅一次性 6 位數驗證碼為：' + otp,
+      '（15 分鐘內有效，請勿轉發畀其他人）',
+      '',
+      '帳號名稱：' + user.username,
+      '',
+      '如果呢次請求唔係你本人操作，請直接忽略此電郵，你嘅現有密碼唔會受影響。'
+    ].join('\n');
+    MailApp.sendEmail(user.email, subject, body);
+  } catch (mailErr) {
+    const msg = mailErr && mailErr.message ? mailErr.message : String(mailErr);
+    appendAuditLog(user.username, 'requestPasswordReset', 'ERROR', '寄信失敗：' + msg.slice(0, 160));
+    if (msg.indexOf('script.send_mail') > -1 || msg.indexOf('MailApp') > -1) {
+      throw new Error('後端尚未授權寄信權限：請管理員喺 Apps Script 編輯器執行一次 authorizeEmailReset 完成一次性授權（或先改用「個人復原碼」重設）。');
+    }
+    throw new Error('寄送驗證碼電郵失敗：' + msg);
+  }
+
+  cache.put('pwd_reset_otp_' + user.username, JSON.stringify(otpRecord), 900);
+  cache.put(rateKey, '1', 60);
+  cache.put(hourKey, String(hourCount + 1), 3600);
+  appendAuditLog(user.username, 'requestPasswordReset', 'SUCCESS', '已寄出 6 位數驗證碼至 ' + maskEmail(user.email));
+
+  return {
+    sent: true,
+    maskedEmail: maskEmail(user.email),
+    expiresInMinutes: 15
+  };
+}
+
+function handleCompletePasswordReset(payload) {
+  const identifier = String((payload && payload.identifier) || '').trim().toLowerCase();
+  const method = String((payload && payload.method) || 'otp').trim().toLowerCase() === 'recovery' ? 'recovery' : 'otp';
+  const codeRaw = String((payload && payload.code) || '').trim();
+  const newPassword = String((payload && payload.newPassword) || '');
+
+  if (!identifier) {
+    throw new Error('請輸入帳號名稱或已綁定電郵');
+  }
+  if (!codeRaw) {
+    throw new Error(method === 'recovery' ? '請輸入個人復原碼' : '請輸入電郵 6 位數驗證碼');
+  }
+  if (newPassword.length < 6) {
+    throw new Error('新密碼至少需要 6 個字元');
+  }
+
+  const user = findActiveUserByIdentifier(identifier);
+  if (!user) {
+    appendAuditLog(identifier.slice(0, 40), 'completePasswordReset', 'FAILED', '找不到啟用中嘅帳號');
+    throw new Error('帳號名稱／電郵或驗證碼不正確');
+  }
+
+  const cache = CacheService.getScriptCache();
+  const lockKey = 'pwd_reset_lock_' + user.username;
+  const failKey = 'pwd_reset_fail_' + user.username;
+  const lockUntil = Number(cache.get(lockKey) || '0') || 0;
+  if (lockUntil && Date.now() < lockUntil) {
+    const mins = Math.max(1, Math.ceil((lockUntil - Date.now()) / 60000));
+    throw new Error('驗證失敗次數過多，請於 ' + mins + ' 分鐘後再試');
+  }
+
+  const recordFailure = function (reason) {
+    const fails = (Number(cache.get(failKey) || '0') || 0) + 1;
+    cache.put(failKey, String(fails), 900);
+    if (fails >= 5) {
+      cache.put(lockKey, String(Date.now() + 15 * 60 * 1000), 900);
+      cache.remove('pwd_reset_otp_' + user.username);
+    }
+    appendAuditLog(user.username, 'completePasswordReset', 'FAILED', reason + ' (method=' + method + ', fail=' + fails + ')');
+  };
+
+  if (method === 'otp') {
+    const otpKey = 'pwd_reset_otp_' + user.username;
+    const rawOtp = cache.get(otpKey);
+    if (!rawOtp) {
+      recordFailure('驗證碼不存在或已過期');
+      throw new Error('驗證碼已過期或無效，請重新按「寄送驗證碼」');
+    }
+    let otpObj = null;
+    try {
+      otpObj = JSON.parse(rawOtp);
+    } catch (e) {
+      cache.remove(otpKey);
+      throw new Error('驗證碼狀態無效，請重新申請');
+    }
+    if (!otpObj || !otpObj.hash || Date.now() > Number(otpObj.expiresAt || 0)) {
+      cache.remove(otpKey);
+      throw new Error('驗證碼已過期，請重新按「寄送驗證碼」');
+    }
+    const check = verifyPasswordAgainstStored(codeRaw.replace(/\s+/g, ''), otpObj.hash);
+    if (!check.ok) {
+      otpObj.attempts = (Number(otpObj.attempts) || 0) + 1;
+      if (otpObj.attempts >= 5) {
+        cache.remove(otpKey);
+      } else {
+        cache.put(otpKey, JSON.stringify(otpObj), 900);
+      }
+      recordFailure('電郵驗證碼不正確');
+      throw new Error('驗證碼不正確，請檢查最新電郵（錯滿 5 次將自動作廢）');
+    }
+    cache.remove(otpKey);
+  } else {
+    if (!user.recoveryHash) {
+      recordFailure('帳號未設定個人復原碼');
+      throw new Error('此帳號尚未產生個人復原碼，請改用「電郵驗證碼」或聯絡管理員重設');
+    }
+    const normCode = normalizeRecoveryCode(codeRaw);
+    const check = verifyPasswordAgainstStored(normCode, user.recoveryHash);
+    if (!check.ok) {
+      recordFailure('個人復原碼不正確');
+      throw new Error('個人復原碼不正確，請核對後再試');
+    }
+  }
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_USERS);
+  const nowIso = new Date().toISOString();
+
+  // 更新密碼、吊銷舊 Session、更新時間；如使用一次性復原碼則同時作廢舊復原碼
+  sheet.getRange(user.rowIndex, 4).setValue(hashPassword(newPassword));
+  sheet.getRange(user.rowIndex, 6, 1, 2).setValues([['', '']]);
+  sheet.getRange(user.rowIndex, 9).setValue(nowIso);
+  if (method === 'recovery') {
+    sheet.getRange(user.rowIndex, 11).setValue('');
+  }
+
+  // 清除登入與重設鎖定
+  cache.remove(failKey);
+  cache.remove(lockKey);
+  cache.remove('auth_lock_until_' + user.username);
+  cache.remove('auth_fail_count_' + user.username);
+
+  appendAuditLog(
+    user.username,
+    'completePasswordReset',
+    'SUCCESS',
+    '透過 ' + (method === 'recovery' ? '個人復原碼' : '電郵驗證碼') + ' 自助重設密碼'
+  );
+
+  return {
+    username: user.username,
+    usedRecoveryCode: method === 'recovery',
+    message: method === 'recovery'
+      ? '密碼已重設成功！舊復原碼已自動作廢，登入後建議去「設定」重新產生一組新復原碼。'
+      : '密碼已重設成功！依家可以用新密碼登入。'
+  };
+}
+
 function handleAdminListUsers() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   const billRows = sheetToObjects(ss.getSheetByName(SHEET_BILLS));
@@ -870,6 +1200,8 @@ function handleAdminListUsers() {
       displayName: u.displayName,
       role: u.role,
       active: u.active,
+      email: u.email || '',
+      hasRecoveryCode: Boolean(u.recoveryHash),
       billCount: billCounts[u.username] || 0,
       createdAt: u.createdAt,
       updatedAt: u.updatedAt
@@ -910,6 +1242,8 @@ function handleAdminCreateUser(payload, currentUser) {
   const displayName = sanitizeCellText(payload.displayName || username, 40) || username;
   const password = String(payload.password || '');
   const role = String(payload.role || 'user').trim().toLowerCase() === 'admin' ? 'admin' : 'user';
+  const rawEmail = String(payload.email || '').trim();
+  const email = rawEmail ? normalizeEmail(rawEmail) : '';
 
   if (!/^[a-z0-9_.-]{2,30}$/.test(username)) {
     throw new Error('帳號名稱須為 2–30 位小寫英文、數字或符號 (._-)');
@@ -917,10 +1251,16 @@ function handleAdminCreateUser(payload, currentUser) {
   if (password.length < 6) {
     throw new Error('初始密碼至少需要 6 個字元');
   }
+  if (rawEmail && !email) {
+    throw new Error('重設電郵格式不正確');
+  }
 
   const existing = getAllUserRecords();
   if (existing.some(function (u) { return u.username === username; })) {
     throw new Error('帳號「' + username + '」已存在，請改用其他名稱');
+  }
+  if (email && existing.some(function (u) { return u.email === email; })) {
+    throw new Error('此電郵已被其他帳號使用');
   }
 
   const ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -936,7 +1276,9 @@ function handleAdminCreateUser(payload, currentUser) {
     '',
     '',
     nowIso,
-    nowIso
+    nowIso,
+    email,
+    ''
   ]);
 
   appendAuditLog(currentUser ? currentUser.username : 'admin', 'adminCreateUser', 'SUCCESS', '建立帳號 ' + username + ' (role=' + role + ')');
@@ -946,6 +1288,7 @@ function handleAdminCreateUser(payload, currentUser) {
     displayName: displayName,
     role: role,
     active: true,
+    email: email,
     createdAt: nowIso
   };
 }
@@ -973,6 +1316,24 @@ function handleAdminUpdateUser(payload, currentUser) {
       sheet.getRange(target.rowIndex, 2).setValue(cleanName);
       target.displayName = cleanName;
       changes.push('displayName');
+    }
+  }
+
+  if (payload.email !== undefined) {
+    const rawEmail = String(payload.email || '').trim();
+    if (rawEmail) {
+      const cleanEmail = normalizeEmail(rawEmail);
+      if (!cleanEmail) throw new Error('電郵地址格式不正確');
+      if (users.some(function (u) { return u.username !== target.username && u.email === cleanEmail; })) {
+        throw new Error('此電郵已被其他帳號使用');
+      }
+      sheet.getRange(target.rowIndex, 10).setValue(cleanEmail);
+      target.email = cleanEmail;
+      changes.push('email');
+    } else {
+      sheet.getRange(target.rowIndex, 10).setValue('');
+      target.email = '';
+      changes.push('clearEmail');
     }
   }
 

@@ -69,7 +69,17 @@ const requiredIds = [
   'shared-ai-badge',
   'admin-shared-ai-card',
   'admin-shared-ai-key',
-  'btn-save-admin-shared-ai'
+  'btn-save-admin-shared-ai',
+  'btn-open-forgot-password',
+  'auth-forgot-panel',
+  'btn-forgot-tab-otp',
+  'btn-forgot-tab-recovery',
+  'btn-send-reset-otp',
+  'btn-submit-forgot-reset',
+  'account-recovery-card',
+  'setting-account-email',
+  'btn-save-account-email',
+  'btn-generate-recovery-code'
 ];
 
 for (const id of requiredIds) {

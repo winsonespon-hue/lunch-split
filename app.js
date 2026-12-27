@@ -468,6 +468,75 @@
     return json;
   }
 
+  const DEFAULT_PAYMENT_NOTE = DEFAULT_CFG.PAYMENT_NOTE || '方便嘅話可以 PayMe / FPS 過數畀我，唔該晒！🙏';
+
+  function getLocalPaymentConfigPayload() {
+    return {
+      paymeLink: normalizePayMeUrl(state.settings.paymeLink || ''),
+      fpsType: ['fps_id', 'mobile', 'email'].includes(state.settings.fpsType) ? state.settings.fpsType : '',
+      fpsValue: String(state.settings.fpsValue || '').trim(),
+      fpsBankCode: (state.settings.fpsType === 'mobile' || state.settings.fpsType === 'email')
+        ? String(state.settings.fpsBankCode || '').replace(/[^\d]/g, '').slice(0, 3)
+        : '',
+      fpsPayeeName: String(state.settings.fpsPayeeName || '').trim(),
+      includePayLink: state.settings.includePayLink !== false,
+      paymentNote: String(state.settings.paymentNote || '').trim()
+    };
+  }
+
+  function resetLocalPaymentSettings() {
+    state.settings.paymeLink = '';
+    state.settings.fpsType = '';
+    state.settings.fpsValue = '';
+    state.settings.fpsBankCode = '';
+    state.settings.fpsPayeeName = '';
+    state.settings.includePayLink = true;
+    state.settings.paymentNote = DEFAULT_PAYMENT_NOTE;
+  }
+
+  function applyUserPaymentConfig(user, { allowAutoMigrate = false } = {}) {
+    if (!user || typeof user !== 'object') return;
+    const cfg = user.paymentConfig;
+    if (cfg && typeof cfg === 'object') {
+      state.settings.paymeLink = normalizePayMeUrl(cfg.paymeLink || '');
+      state.settings.fpsType = ['fps_id', 'mobile', 'email'].includes(cfg.fpsType) ? cfg.fpsType : '';
+      state.settings.fpsValue = state.settings.fpsType ? String(cfg.fpsValue || '').trim() : '';
+      state.settings.fpsBankCode = (state.settings.fpsType === 'mobile' || state.settings.fpsType === 'email')
+        ? String(cfg.fpsBankCode || '').replace(/[^\d]/g, '').slice(0, 3)
+        : '';
+      state.settings.fpsPayeeName = String(cfg.fpsPayeeName || '').trim();
+      state.settings.includePayLink = cfg.includePayLink !== false;
+      if (typeof cfg.paymentNote === 'string' && cfg.paymentNote.trim()) {
+        state.settings.paymentNote = cfg.paymentNote.trim();
+      }
+      return;
+    }
+
+    // 向下兼容：若同一帳號本機已有舊 PayMe / FPS 設定但雲端仍空白，自動背景幫用戶遷移上雲端
+    if (allowAutoMigrate && isCloudConfigured() && hasPaymentMethodConfigured(state.settings)) {
+      syncPaymentSettingsToCloud(true);
+    }
+  }
+
+  async function syncPaymentSettingsToCloud(silent = false) {
+    if (!isCloudConfigured()) return false;
+    try {
+      const res = await gasPost('savePaymentSettings', {
+        paymentConfig: getLocalPaymentConfigPayload()
+      });
+      if (res.data && res.data.user) {
+        state.currentUser = res.data.user;
+        saveSettingsLocal();
+      }
+      return true;
+    } catch (err) {
+      if (!silent) {
+        showToast(`已儲存於本機，但雲端同步失敗：${err.message}`, 4000);
+      }
+      return false;
+    }
+  }
+
   async function syncPullFromCloud(silent = false) {
     if (!isCloudConfigured()) {
       setSyncIndicator('local', '本機模式');
@@ -479,7 +548,12 @@
       const res = await gasPost('getAllData');
       if (res.data) {
         if (res.data.user) {
+          const sameAccount = !state.settings.lastUsername || state.settings.lastUsername === res.data.user.username;
           state.currentUser = res.data.user;
+          if (!sameAccount) {
+            resetLocalPaymentSettings();
+          }
+          applyUserPaymentConfig(res.data.user, { allowAutoMigrate: sameAccount });
           saveSettingsLocal();
         }
         if (Array.isArray(res.data.bills)) {
@@ -6351,7 +6425,7 @@
 
     document.getElementById('setting-fps-type')?.addEventListener('change', syncFpsSettingsVisibility);
 
-    document.getElementById('btn-save-payment-settings')?.addEventListener('click', () => {
+    document.getElementById('btn-save-payment-settings')?.addEventListener('click', async () => {
       const rawPayme = (document.getElementById('setting-payme-link')?.value || '').trim();
       if (rawPayme && !normalizePayMeUrl(rawPayme)) {
         showToast('PayMe 連結格式唔正確，請貼上完整網址（例如：https://payme.hsbc/你的ID）', 4200);
@@ -6389,7 +6463,28 @@
       state.settings.includePayLink = Boolean(document.getElementById('setting-include-pay-link')?.checked);
       saveSettingsLocal();
       renderSettings();
-      showToast('✅ 已儲存 PayMe / FPS 收款設定！追數時會自動產生專屬付款頁');
+
+      const saveBtn = document.getElementById('btn-save-payment-settings');
+      if (isCloudConfigured()) {
+        const orig = saveBtn ? saveBtn.textContent : '';
+        if (saveBtn) {
+          saveBtn.disabled = true;
+          saveBtn.textContent = '同步至雲端中…';
+        }
+        try {
+          const synced = await syncPaymentSettingsToCloud(false);
+          if (synced) {
+            showToast('✅ 已儲存並同步至你帳號嘅雲端收款設定（換手機／電腦登入會自動帶出）！', 3800);
+          }
+        } finally {
+          if (saveBtn) {
+            saveBtn.disabled = false;
+            saveBtn.textContent = orig;
+          }
+        }
+      } else {
+        showToast('✅ 已儲存 PayMe / FPS 收款設定！追數時會自動產生專屬付款頁');
+      }
     });
 
     document.getElementById('btn-preview-payment-page')?.addEventListener('click', () => {
@@ -6432,6 +6527,9 @@
       state.settings.gender = document.getElementById('setting-gender').value === 'female' ? 'female' : 'male';
       state.settings.paymentNote = document.getElementById('setting-payment-note').value;
       saveSettingsLocal();
+      if (isCloudConfigured()) {
+        syncPaymentSettingsToCloud(true);
+      }
       if (state.draft.selectedDiners.includes(oldName)) {
         state.draft.selectedDiners = state.draft.selectedDiners.map((n) => (n === oldName ? newName : n));
       }
@@ -6940,6 +7038,7 @@
       state.settings.rememberDevice = false;
       state.settings.sessionToken = '';
       state.settings.currentUser = null;
+      resetLocalPaymentSettings();
       saveSettingsLocal();
       state.draft = createEmptyDraft(state.settings.myName);
     }
@@ -6987,11 +7086,13 @@
         throw new Error('後端未回傳有效登入憑證，請確認已完成 Code.gs v2.0 重新部署');
       }
 
-      // 若切換到不同帳號，重設目前分賬草稿與稱呼
-      if (prevUsername && prevUsername !== loginData.user.username) {
+      // 若切換到不同帳號，重設目前分賬草稿、收款設定與稱呼，防止殘留舊帳號資料
+      const isSwitchedAccount = Boolean(prevUsername && prevUsername !== loginData.user.username);
+      if (isSwitchedAccount) {
         state.bills = [];
         state.colleagues = [];
         state.settings.myName = loginData.user.displayName || '我';
+        resetLocalPaymentSettings();
       } else if (!state.settings.myName || state.settings.myName === '我') {
         state.settings.myName = loginData.user.displayName || '我';
       }
@@ -7000,6 +7101,7 @@
       state.settings.sessionToken = loginData.sessionToken;
       state.settings.rememberDevice = remember;
       state.currentUser = loginData.user;
+      applyUserPaymentConfig(loginData.user, { allowAutoMigrate: !isSwitchedAccount });
       state.adminUsers = [];
       state.adminUsersLoaded = false;
       state.adminAuditLogs = [];

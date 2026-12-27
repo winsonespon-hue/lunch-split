@@ -427,6 +427,123 @@ async function runTests() {
       assert(errors.length === 0, `Test 6: Zero JS errors in Forgot Password flows (${errors.join('; ')})`);
       await context.close();
     }
+
+    // ==================== TEST 7: Per-Account PayMe & FPS Cloud Sync + Multi-User Isolation ====================
+    {
+      const { context, page, errors } = await newTrackedPage();
+      const userPayStore = {
+        alice: {
+          paymeLink: 'https://payme.hsbc/alicepay',
+          fpsType: 'mobile',
+          fpsValue: '91111111',
+          fpsBankCode: '004',
+          fpsPayeeName: 'Alice',
+          includePayLink: true,
+          paymentNote: 'Alice 備註'
+        },
+        bob: {
+          paymeLink: 'https://payme.hsbc/bobpay',
+          fpsType: 'fps_id',
+          fpsValue: '100222333',
+          fpsBankCode: '',
+          fpsPayeeName: 'Bob',
+          includePayLink: true,
+          paymentNote: 'Bob 備註'
+        }
+      };
+      let activeMockUser = 'alice';
+      let savedCloudPayload = null;
+
+      await page.route('https://script.google.com/macros/s/MOCK_SCRIPT/exec', async (route) => {
+        const body = JSON.parse(route.request().postData() || '{}');
+        if (body.action === 'login') {
+          activeMockUser = body.username;
+          const u = {
+            username: activeMockUser,
+            displayName: activeMockUser === 'alice' ? 'Alice' : 'Bob',
+            role: 'user',
+            email: `${activeMockUser}@example.com`,
+            hasRecoveryCode: false,
+            paymentConfig: userPayStore[activeMockUser]
+          };
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, data: { sessionToken: `tok_${activeMockUser}`, user: u } })
+          });
+        } else if (body.action === 'getAllData') {
+          const u = {
+            username: activeMockUser,
+            displayName: activeMockUser === 'alice' ? 'Alice' : 'Bob',
+            role: 'user',
+            email: `${activeMockUser}@example.com`,
+            hasRecoveryCode: false,
+            paymentConfig: userPayStore[activeMockUser]
+          };
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, data: { user: u, bills: [], colleagues: [], sharedRestaurants: [], sharedAiEnabled: true } })
+          });
+        } else if (body.action === 'savePaymentSettings') {
+          savedCloudPayload = body.paymentConfig;
+          userPayStore[activeMockUser] = body.paymentConfig;
+          const u = {
+            username: activeMockUser,
+            displayName: activeMockUser === 'alice' ? 'Alice' : 'Bob',
+            role: 'user',
+            email: `${activeMockUser}@example.com`,
+            hasRecoveryCode: false,
+            paymentConfig: body.paymentConfig
+          };
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, data: { user: u, paymentConfig: body.paymentConfig } })
+          });
+        } else {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data: {} }) });
+        }
+      });
+
+      await page.addInitScript(() => {
+        localStorage.setItem('lunchsplit_settings_v1', JSON.stringify({
+          gasUrl: 'https://script.google.com/macros/s/MOCK_SCRIPT/exec',
+          rememberDevice: false
+        }));
+      });
+
+      // 1. Login as Alice -> verify Alice's PayMe & FPS loaded automatically from cloud
+      await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+      await page.fill('#lock-username', 'alice');
+      await page.fill('#lock-passcode', 'alicepass');
+      await page.click('#btn-unlock-app');
+      await page.waitForSelector('#mob-nav-settings', { state: 'visible', timeout: 5000 });
+      await page.click('#mob-nav-settings');
+      await page.waitForTimeout(250);
+      assert((await page.locator('#setting-payme-link').inputValue()) === 'https://payme.hsbc/alicepay', 'Test 7: Alice PayMe loaded from cloud');
+      assert((await page.locator('#setting-fps-value').inputValue()) === '91111111', 'Test 7: Alice FPS loaded from cloud');
+
+      // 2. Alice updates her PayMe link -> verify synced to cloud
+      await page.fill('#setting-payme-link', 'https://payme.hsbc/alice_v2');
+      await page.click('#btn-save-payment-settings');
+      await page.waitForTimeout(300);
+      assert(savedCloudPayload && savedCloudPayload.paymeLink === 'https://payme.hsbc/alice_v2', 'Test 7: Alice PayMe update synced via savePaymentSettings');
+
+      // 3. Logout Alice & Login Bob on SAME device -> verify Bob gets ONLY Bob's PayMe & FPS (zero leakage!)
+      await page.click('#mobile-lock-btn');
+      await page.waitForSelector('#auth-lock-form', { state: 'visible', timeout: 5000 });
+      await page.fill('#lock-username', 'bob');
+      await page.fill('#lock-passcode', 'bobpass');
+      await page.click('#btn-unlock-app');
+      await page.waitForSelector('#mob-nav-settings', { state: 'visible', timeout: 5000 });
+      await page.click('#mob-nav-settings');
+      await page.waitForTimeout(250);
+      assert((await page.locator('#setting-payme-link').inputValue()) === 'https://payme.hsbc/bobpay', 'Test 7: Bob sees ONLY Bob PayMe (no Alice leakage)');
+      assert((await page.locator('#setting-fps-value').inputValue()) === '100222333', 'Test 7: Bob sees ONLY Bob FPS ID');
+      assert(errors.length === 0, `Test 7: Zero JS errors in multi-account payment sync (${errors.join('; ')})`);
+      await context.close();
+    }
   } finally {
     await browser.close();
     server.close();

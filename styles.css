@@ -3256,3 +3256,57 @@ body.is-public-pay .public-pay-screen {
   background: var(--brand-soft);
   border-color: var(--brand-primary);
 }
+
+/* Forgot Password & Recovery Code UI */
+.forgot-method-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.forgot-tab {
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.forgot-tab.active {
+  background: var(--brand-soft);
+  border-color: var(--brand-primary);
+  color: var(--brand-primary);
+}
+
+.recovery-code-box {
+  padding: 12px 14px;
+  border-radius: var(--r-md);
+  background: #fffbeb;
+  border: 1.5px dashed #f59e0b;
+}
+
+.recovery-code-value-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.recovery-code-value {
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #92400e;
+  background: #ffffff;
+  padding: 6px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid #fde68a;
+  user-select: all;
+}
+

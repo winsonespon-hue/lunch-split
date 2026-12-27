@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=20261225a" />
+  <link rel="stylesheet" href="./styles.css?v=20261227a" />
 </head>
 <body class="is-locked">
   <!-- ==================== Public Shared Roulette Wheel Screen (?wheel=...) ==================== -->
@@ -232,6 +232,59 @@
         <button id="btn-unlock-app" class="btn btn-lg btn-primary btn-block" type="submit">
           登入我嘅數簿
         </button>
+
+        <div style="text-align:center; margin-top:2px;">
+          <button id="btn-open-forgot-password" class="link-btn" type="button" style="font-size:13px;">
+            忘記密碼？自助重設（電郵驗證碼 / 復原碼）
+          </button>
+        </div>
+      </form>
+
+      <!-- Self-Service Forgot Password Panel (Email 6-Digit OTP + Personal Recovery Code) -->
+      <form id="auth-forgot-panel" class="form-grid" style="display:none;" novalidate>
+        <div class="forgot-method-tabs" role="tablist" aria-label="重設密碼方式">
+          <button id="btn-forgot-tab-otp" class="forgot-tab active" type="button" data-forgot-method="otp">📧 電郵驗證碼</button>
+          <button id="btn-forgot-tab-recovery" class="forgot-tab" type="button" data-forgot-method="recovery">🔑 個人復原碼</button>
+        </div>
+
+        <div id="forgot-status-box" class="status-box ok" style="display:none;"></div>
+
+        <div class="field">
+          <label for="forgot-identifier">帳號名稱或已綁定電郵</label>
+          <input id="forgot-identifier" class="input" type="text" placeholder="例如：admin 或 name@gmail.com" autocapitalize="none" spellcheck="false" autocomplete="username" />
+        </div>
+
+        <div id="forgot-otp-send-row" class="field">
+          <button id="btn-send-reset-otp" class="btn btn-secondary btn-block" type="button">
+            📨 寄送 6 位數驗證碼到已綁定電郵
+          </button>
+          <span class="field-hint">驗證碼 15 分鐘內有效；若帳號未綁定電郵，請切換至「個人復原碼」或聯絡管理員。</span>
+        </div>
+
+        <div class="field">
+          <label id="label-forgot-code" for="forgot-code">電郵 6 位數驗證碼</label>
+          <input id="forgot-code" class="input" type="text" placeholder="輸入電郵收到嘅 6 位數字" autocomplete="one-time-code" spellcheck="false" />
+        </div>
+
+        <div class="field">
+          <label for="forgot-new-pass">新密碼（至少 6 位）</label>
+          <input id="forgot-new-pass" class="input" type="password" placeholder="輸入新密碼" autocomplete="new-password" />
+        </div>
+
+        <div class="field">
+          <label for="forgot-confirm-pass">確認新密碼</label>
+          <input id="forgot-confirm-pass" class="input" type="password" placeholder="再輸入一次新密碼" autocomplete="new-password" />
+        </div>
+
+        <button id="btn-submit-forgot-reset" class="btn btn-lg btn-primary btn-block" type="submit">
+          確認重設密碼
+        </button>
+
+        <div style="text-align:center;">
+          <button id="btn-back-to-login" class="link-btn" type="button" style="font-size:13px;">
+            ← 返回帳號登入
+          </button>
+        </div>
       </form>
 
       <p class="auth-footer-note">
@@ -845,6 +898,40 @@
             </div>
           </div>
 
+          <!-- Self-Service Account Recovery Settings (Email OTP + Personal Recovery Code) -->
+          <div id="account-recovery-card" class="card">
+            <div class="section-heading">
+              <h3 class="section-title">🛟 忘記密碼自助復原設定（電郵 ＋ 個人復原碼）</h3>
+            </div>
+            <p class="field-hint" style="margin-top:-6px; margin-bottom:12px;">
+              預先綁定電郵及產生個人復原碼，日後唔記得密碼都可以喺登入頁自助重設，唔使搵管理員幫手！
+            </p>
+            <div class="form-grid">
+              <div class="field">
+                <label for="setting-account-email">綁定重設密碼電郵（Email）</label>
+                <input id="setting-account-email" class="input" type="email" placeholder="例如：yourname@gmail.com" autocomplete="email" />
+                <span class="field-hint">忘記密碼時系統會自動寄 6 位數驗證碼到此電郵。</span>
+              </div>
+              <button id="btn-save-account-email" class="btn btn-primary" type="button">儲存重設電郵</button>
+
+              <div class="field" style="padding-top:10px; border-top:1px dashed var(--border-subtle);">
+                <label>一次性個人復原碼（雙重後備）</label>
+                <div id="recovery-code-status" class="status-box" style="margin-bottom:8px;">尚未產生個人復原碼</div>
+                <button id="btn-generate-recovery-code" class="btn btn-secondary" type="button">🔑 產生／重設個人復原碼</button>
+              </div>
+
+              <div id="recovery-code-display" class="recovery-code-box" style="display:none;">
+                <div style="font-size:12px; font-weight:700; color:#b45309; margin-bottom:6px;">
+                  ⚠️ 請即刻複製並妥善保存以下復原碼（此碼只會顯示一次，後端只存加密雜湊）：
+                </div>
+                <div class="recovery-code-value-row">
+                  <code id="recovery-code-value" class="recovery-code-value">LS-XXXX-XXXX-XXXX</code>
+                  <button id="btn-copy-recovery-code" class="btn btn-sm btn-primary" type="button">📋 複製</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- Admin-Only User Management -->
           <div id="admin-users-card" class="card" style="display:none; grid-column: 1 / -1;">
             <div class="section-heading">
@@ -862,6 +949,10 @@
               <div class="field">
                 <label for="admin-new-displayname">顯示稱呼</label>
                 <input id="admin-new-displayname" class="input" type="text" placeholder="例如：Alice" />
+              </div>
+              <div class="field">
+                <label for="admin-new-email">重設電郵（可選）</label>
+                <input id="admin-new-email" class="input" type="email" placeholder="例如：alice@gmail.com" autocomplete="off" />
               </div>
               <div class="field">
                 <label for="admin-new-password">初始密碼（至少 6 位）</label>
@@ -1362,6 +1453,6 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script src="./config.js?v=20261225a"></script>
-  <script src="./app.js?v=20261226b"></script>
+  <script src="./app.js?v=20261227a"></script>
 </body>
 </html>

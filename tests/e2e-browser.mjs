@@ -358,6 +358,74 @@ async function runTests() {
       assert(errors.length === 0, `Test 5: Zero JS errors in full share-wheel flow (${errors.join('; ')})`);
       await context.close();
     }
+
+    // ==================== TEST 6: Self-Service Forgot Password (Email OTP + Recovery Code) ====================
+    {
+      const { context, page, errors } = await newTrackedPage();
+      const captured = [];
+
+      await page.route('https://script.google.com/macros/s/MOCK_SCRIPT/exec', async (route) => {
+        const body = JSON.parse(route.request().postData() || '{}');
+        captured.push(body);
+        if (body.action === 'requestPasswordReset') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, data: { sent: true, maskedEmail: 'al***e@gmail.com', expiresInMinutes: 15 } })
+          });
+        } else if (body.action === 'completePasswordReset') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, data: { username: 'alice', usedRecoveryCode: body.method === 'recovery', message: '密碼已重設成功！' } })
+          });
+        } else {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data: {} }) });
+        }
+      });
+
+      await page.addInitScript(() => {
+        localStorage.setItem('lunchsplit_settings_v1', JSON.stringify({
+          gasUrl: 'https://script.google.com/macros/s/MOCK_SCRIPT/exec',
+          rememberDevice: false
+        }));
+      });
+
+      // 6A: Email 6-digit OTP reset flow
+      await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#btn-open-forgot-password', { state: 'visible', timeout: 5000 });
+      await page.click('#btn-open-forgot-password');
+      await page.waitForSelector('#auth-forgot-panel', { state: 'visible', timeout: 5000 });
+      await page.fill('#forgot-identifier', 'alice');
+      await page.click('#btn-send-reset-otp');
+      await page.waitForSelector('#forgot-status-box', { state: 'visible', timeout: 5000 });
+      assert(
+        (await page.locator('#forgot-status-box').textContent()).includes('al***e@gmail.com'),
+        'Test 6A: Email OTP request shows masked email status'
+      );
+      await page.fill('#forgot-code', '123456');
+      await page.fill('#forgot-new-pass', 'newpass123');
+      await page.fill('#forgot-confirm-pass', 'newpass123');
+      await page.click('#btn-submit-forgot-reset');
+      await page.waitForSelector('#auth-lock-form', { state: 'visible', timeout: 5000 });
+      assert((await page.locator('#lock-username').inputValue()) === 'alice', 'Test 6A: Returns to login form with username prefilled');
+
+      // 6B: Personal Recovery Code reset flow
+      await page.click('#btn-open-forgot-password');
+      await page.click('#btn-forgot-tab-recovery');
+      assert(!(await page.locator('#forgot-otp-send-row').isVisible()), 'Test 6B: Recovery tab hides OTP send button');
+      await page.fill('#forgot-identifier', 'alice');
+      await page.fill('#forgot-code', 'LS-ABCD-EFGH-JKLM');
+      await page.fill('#forgot-new-pass', 'newpass456');
+      await page.fill('#forgot-confirm-pass', 'newpass456');
+      await page.click('#btn-submit-forgot-reset');
+      await page.waitForSelector('#auth-lock-form', { state: 'visible', timeout: 5000 });
+
+      const recReq = captured.find((c) => c.action === 'completePasswordReset' && c.method === 'recovery');
+      assert(recReq && recReq.code === 'LS-ABCD-EFGH-JKLM', 'Test 6B: Recovery Code reset payload sent cleanly');
+      assert(errors.length === 0, `Test 6: Zero JS errors in Forgot Password flows (${errors.join('; ')})`);
+      await context.close();
+    }
   } finally {
     await browser.close();
     server.close();

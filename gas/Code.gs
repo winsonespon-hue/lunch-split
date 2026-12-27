@@ -320,6 +320,10 @@ function doPost(e) {
           const rec = handleSaveAccountRecovery(payload, currentUser);
           return jsonResponse({ ok: true, data: rec });
         }
+        case 'savePaymentSettings': {
+          const payRes = handleSavePaymentSettings(payload, currentUser);
+          return jsonResponse({ ok: true, data: payRes });
+        }
         case 'adminCreateUser': {
           if (currentUser.role !== 'admin') {
             return jsonResponse({ ok: false, error: 'FORBIDDEN', message: '只有管理員可以建立新帳號' });
@@ -434,7 +438,8 @@ function ensureSheetsInitialized() {
     'createdAt',
     'updatedAt',
     'email',
-    'recoveryHash'
+    'recoveryHash',
+    'paymentConfigJson'
   ]);
 
   ensureSheetWithHeaders(ss, SHEET_BILLS, [
@@ -664,13 +669,49 @@ function maskEmail(email) {
   return maskedLocal + '@' + domain;
 }
 
+function sanitizeUserPaymentConfig(obj) {
+  if (!obj || typeof obj !== 'object') return null;
+  const rawPayme = String(obj.paymeLink || '').trim().slice(0, 240);
+  const paymeLink = /^https?:\/\//i.test(rawPayme) ? rawPayme : '';
+  const rawType = String(obj.fpsType || '').trim();
+  const fpsType = (rawType === 'fps_id' || rawType === 'mobile' || rawType === 'email') ? rawType : '';
+  const fpsValue = fpsType ? sanitizeCellText(obj.fpsValue || '', 120) : '';
+  const fpsBankCode = (fpsType === 'mobile' || fpsType === 'email')
+    ? String(obj.fpsBankCode || '').replace(/[^\d]/g, '').slice(0, 3)
+    : '';
+  const fpsPayeeName = sanitizeCellText(obj.fpsPayeeName || '', 40);
+  const includePayLink = obj.includePayLink !== false;
+  const paymentNote = String(obj.paymentNote || '').trim().slice(0, 240);
+
+  return {
+    paymeLink: paymeLink,
+    fpsType: fpsType,
+    fpsValue: fpsValue,
+    fpsBankCode: fpsBankCode,
+    fpsPayeeName: fpsPayeeName,
+    includePayLink: includePayLink,
+    paymentNote: paymentNote
+  };
+}
+
+function parseUserPaymentConfig(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  try {
+    return sanitizeUserPaymentConfig(JSON.parse(s));
+  } catch (e) {
+    return null;
+  }
+}
+
 function sanitizeUser(user) {
   return {
     username: user.username,
     displayName: user.displayName || user.username,
     role: user.role === 'admin' ? 'admin' : 'user',
     email: user.email || '',
-    hasRecoveryCode: Boolean(user.recoveryHash)
+    hasRecoveryCode: Boolean(user.recoveryHash),
+    paymentConfig: user.paymentConfig || null
   };
 }
 
@@ -696,7 +737,8 @@ function getAllUserRecords() {
       createdAt: String(row[7] || ''),
       updatedAt: String(row[8] || ''),
       email: normalizeEmail(row[9] || ''),
-      recoveryHash: String(row[10] || '').trim()
+      recoveryHash: String(row[10] || '').trim(),
+      paymentConfig: parseUserPaymentConfig(row[11] || '')
     });
   }
   return out;
@@ -998,6 +1040,33 @@ function handleSaveAccountRecovery(payload, currentUser) {
   };
 }
 
+function handleSavePaymentSettings(payload, currentUser) {
+  const incoming = (payload && payload.paymentConfig && typeof payload.paymentConfig === 'object')
+    ? payload.paymentConfig
+    : payload;
+  const cleanCfg = sanitizeUserPaymentConfig(incoming || {});
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_USERS);
+  const nowIso = new Date().toISOString();
+
+  sheet.getRange(currentUser.rowIndex, 12).setValue(JSON.stringify(cleanCfg));
+  sheet.getRange(currentUser.rowIndex, 9).setValue(nowIso);
+  currentUser.paymentConfig = cleanCfg;
+
+  appendAuditLog(
+    currentUser.username,
+    'savePaymentSettings',
+    'SUCCESS',
+    'payme=' + (cleanCfg.paymeLink ? 'SET' : 'EMPTY') + ', fps=' + (cleanCfg.fpsType || 'NONE')
+  );
+
+  return {
+    user: sanitizeUser(currentUser),
+    paymentConfig: cleanCfg
+  };
+}
+
 function handleRequestPasswordReset(payload) {
   const identifier = String((payload && payload.identifier) || '').trim().toLowerCase();
   if (!identifier) {
@@ -1278,6 +1347,7 @@ function handleAdminCreateUser(payload, currentUser) {
     nowIso,
     nowIso,
     email,
+    '',
     ''
   ]);
 

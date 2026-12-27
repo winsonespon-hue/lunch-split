@@ -4830,14 +4830,94 @@
     }
   }
 
+  async function handleSaveAccountEmail() {
+    if (!isCloudConfigured()) {
+      showToast('請先連接雲端後端先可以儲存重設電郵');
+      return;
+    }
+    const emailEl = document.getElementById('setting-account-email');
+    const email = (emailEl?.value || '').trim().toLowerCase();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showToast('請輸入有效嘅電郵地址（例如 name@gmail.com）');
+      return;
+    }
+    const btn = document.getElementById('btn-save-account-email');
+    const orig = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '儲存中…';
+    }
+    try {
+      const res = await gasPost('saveAccountRecovery', { email });
+      if (res.data && res.data.user) {
+        state.currentUser = res.data.user;
+        saveSettingsLocal();
+      }
+      renderSettings();
+      showToast(email ? `✅ 已綁定重設密碼電郵：${email}` : '已清除綁定電郵');
+    } catch (err) {
+      showToast(`儲存失敗：${err.message}`, 4000);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+  }
+
+  async function handleGenerateRecoveryCode() {
+    if (!isCloudConfigured()) {
+      showToast('請先連接雲端後端先可以產生個人復原碼');
+      return;
+    }
+    if (state.currentUser?.hasRecoveryCode) {
+      const ok = window.confirm('你已經有一組個人復原碼。重新產生會令舊復原碼即時失效，確定要產生新嘅嗎？');
+      if (!ok) return;
+    }
+    const btn = document.getElementById('btn-generate-recovery-code');
+    const orig = btn ? btn.textContent : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '產生中…';
+    }
+    try {
+      const res = await gasPost('saveAccountRecovery', { generateRecoveryCode: true });
+      if (res.data && res.data.user) {
+        state.currentUser = res.data.user;
+        saveSettingsLocal();
+      }
+      const code = res.data && res.data.recoveryCode ? String(res.data.recoveryCode) : '';
+      renderSettings();
+      const box = document.getElementById('recovery-code-display');
+      const valEl = document.getElementById('recovery-code-value');
+      if (box && valEl && code) {
+        valEl.textContent = code;
+        box.style.display = 'block';
+      }
+      showToast('🔑 已產生全新個人復原碼！請即刻複製並妥善保存', 4200);
+    } catch (err) {
+      showToast(`產生復原碼失敗：${err.message}`, 4000);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    }
+  }
+
   async function handleAdminCreateUser() {
     const username = document.getElementById('admin-new-username').value.trim().toLowerCase();
     const displayName = document.getElementById('admin-new-displayname').value.trim();
+    const email = (document.getElementById('admin-new-email')?.value || '').trim().toLowerCase();
     const password = document.getElementById('admin-new-password').value;
     const role = document.getElementById('admin-new-role').value;
 
     if (!/^[a-z0-9_.-]{2,30}$/.test(username)) {
       showToast('帳號名稱須為 2–30 位英文小寫、數字或符號 (._-)');
+      return;
+    }
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      showToast('重設電郵格式不正確');
       return;
     }
     if (password.length < 6) {
@@ -4853,11 +4933,14 @@
       await gasPost('adminCreateUser', {
         username,
         displayName: displayName || username,
+        email,
         password,
         role
       });
       document.getElementById('admin-new-username').value = '';
       document.getElementById('admin-new-displayname').value = '';
+      const emailEl = document.getElementById('admin-new-email');
+      if (emailEl) emailEl.value = '';
       document.getElementById('admin-new-password').value = '';
       document.getElementById('admin-new-role').value = 'user';
       showToast(`已成功建立帳號「${username}」！`);
@@ -6159,6 +6242,14 @@
     });
 
     document.getElementById('btn-change-password')?.addEventListener('click', handleChangePassword);
+    document.getElementById('btn-save-account-email')?.addEventListener('click', handleSaveAccountEmail);
+    document.getElementById('btn-generate-recovery-code')?.addEventListener('click', handleGenerateRecoveryCode);
+    document.getElementById('btn-copy-recovery-code')?.addEventListener('click', async () => {
+      const code = document.getElementById('recovery-code-value')?.textContent || '';
+      if (!code) return;
+      const ok = await copyTextToClipboard(code);
+      showToast(ok ? `已複製個人復原碼：${code}` : '無法自動複製，請長按選取文字複製');
+    });
     document.getElementById('btn-admin-refresh-users')?.addEventListener('click', () => loadAdminUsers(false));
     document.getElementById('btn-admin-refresh-backup')?.addEventListener('click', () => loadAdminBackupStatus(false));
     document.getElementById('admin-shared-ai-provider')?.addEventListener('change', syncAdminSharedAiEndpointVisibility);

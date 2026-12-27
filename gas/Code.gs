@@ -316,6 +316,10 @@ function doPost(e) {
           const changed = handleChangePassword(payload, currentUser);
           return jsonResponse({ ok: true, data: changed });
         }
+        case 'saveAccountRecovery': {
+          const rec = handleSaveAccountRecovery(payload, currentUser);
+          return jsonResponse({ ok: true, data: rec });
+        }
         case 'adminCreateUser': {
           if (currentUser.role !== 'admin') {
             return jsonResponse({ ok: false, error: 'FORBIDDEN', message: '只有管理員可以建立新帳號' });

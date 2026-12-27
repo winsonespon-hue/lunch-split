@@ -55,6 +55,7 @@ let failures = 0;
 function assert(cond, msg) {
   if (!cond) {
     console.error(`❌ [FAIL] ${msg}`);
+    console.log(`::error::[E2E FAIL] ${msg}`);
     failures++;
   } else {
     console.log(`✅ [PASS] ${msg}`);
@@ -440,5 +441,6 @@ async function runTests() {
 
 runTests().catch((err) => {
   console.error('💥 Unhandled E2E test error:', err);
+  console.log(`::error::[E2E EXCEPTION] ${err && err.message ? err.message : String(err)}`);
   process.exit(1);
 });

@@ -544,6 +544,106 @@ async function runTests() {
       assert(errors.length === 0, `Test 7: Zero JS errors in multi-account payment sync (${errors.join('; ')})`);
       await context.close();
     }
+
+    // ==================== TEST 8: OCR Math Guard (Reject Octopus Balance $88.2 False Discount + Drop $0 Modifiers) ====================
+    {
+      const { context, page, errors } = await newTrackedPage();
+
+      await page.route('https://script.google.com/macros/s/MOCK_SCRIPT/exec', async (route) => {
+        const body = JSON.parse(route.request().postData() || '{}');
+        if (body.action === 'getAllData') {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              data: {
+                user: { username: 'admin', displayName: 'Winson', role: 'admin' },
+                bills: [],
+                colleagues: ['Ken', 'Oscar'],
+                sharedRestaurants: [],
+                sharedAiEnabled: true
+              }
+            })
+          });
+        } else if (body.action === 'ocrReceipt') {
+          // Simulate exact real-world Octopus receipt where AI wrongly put Octopus balance $88.2 as discountAmount + $0 modifiers
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ok: true,
+              data: {
+                restaurantName: '玖隆豬扒米線',
+                district: '觀塘',
+                epay: 'yes',
+                date: '2026-12-28',
+                items: [
+                  { name: '番茄薯仔魚片魚腐湯米線', qty: 1, unitPrice: 63 },
+                  { name: 'LT', qty: 1, unitPrice: 0 },
+                  { name: '召鹽骨飯', qty: 1, unitPrice: 62 },
+                  { name: 'LCOT', qty: 1, unitPrice: 3 },
+                  { name: '豬骨湯', qty: 1, unitPrice: 49 },
+                  { name: 'LCOT', qty: 1, unitPrice: 3 },
+                  { name: '番茄薯仔魚片魚腐湯米線', qty: 1, unitPrice: 63 },
+                  { name: '火辣辣咖哩豬扒湯拉麵', qty: 1, unitPrice: 58 },
+                  { name: '凍菜蜜', qty: 1, unitPrice: 3 },
+                  { name: 'L小甜小冰', qty: 1, unitPrice: 0 }
+                ],
+                serviceChargeRate: 0,
+                discountAmount: 88.2,
+                totalAmount: 304.0,
+                _usedModel: 'mock-vision',
+                _sharedAi: true
+              }
+            })
+          });
+        } else {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data: {} }) });
+        }
+      });
+
+      await page.addInitScript(() => {
+        localStorage.setItem('lunchsplit_settings_v1', JSON.stringify({
+          gasUrl: 'https://script.google.com/macros/s/MOCK_SCRIPT/exec',
+          rememberDevice: true,
+          sessionToken: 'mock_token_123',
+          currentUser: { username: 'admin', displayName: 'Winson', role: 'admin' }
+        }));
+      });
+
+      await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('#mob-nav-new-bill', { state: 'visible', timeout: 5000 });
+      await page.click('#mob-nav-new-bill');
+      await page.waitForSelector('#input-gallery', { state: 'attached', timeout: 5000 });
+
+      // Upload tiny valid 1x1 PNG to trigger OCR pipeline
+      const tinyPng = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+        'base64'
+      );
+      await page.setInputFiles('#input-gallery', {
+        name: 'receipt.png',
+        mimeType: 'image/png',
+        buffer: tinyPng
+      });
+
+      await page.waitForFunction(
+        () => (document.getElementById('bill-restaurant')?.value || '') === '玖隆豬扒米線',
+        { timeout: 6000 }
+      );
+      const discVal = await page.locator('#input-discount-val').inputValue();
+      const totalText = await page.locator('#calc-bill-total').textContent();
+      const itemCount = await page.locator('#items-editor-list .item-card').count();
+      const bannerText = await page.locator('#ocr-status-text').textContent();
+
+      assert(Number(discVal) === 0, `Test 8: False Octopus balance discount $88.2 auto-cleared to 0 (got ${discVal})`);
+      assert(totalText.includes('304.0'), `Test 8: Exact bill total $304.0 computed (got ${totalText})`);
+      assert(itemCount === 8, `Test 8: 2 zero-dollar modifiers dropped cleanly, leaving 8 charged items (got ${itemCount})`);
+      assert(bannerText.includes('88.2') && bannerText.includes('2 項 $0'), `Test 8: OCR banner reports auto-correction clearly (got ${bannerText})`);
+      assert(errors.length === 0, `Test 8: Zero JS errors in OCR math guard (${errors.join('; ')})`);
+      await context.close();
+    }
   } finally {
     await browser.close();
     server.close();

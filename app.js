@@ -645,10 +645,12 @@
       '}',
       '規則：',
       '1. 若某項寫「2 x $45 = $90」，qty 填 2，unitPrice 填 45。',
-      '2. 若有茶位費、打包費等請單獨列為一個項目。',
-      '3. 若單據有「加一」或「10% Service Charge」，serviceChargeRate 填 10；沒有則填 0。',
-      '4. discountAmount 填正數（例如減 $30 填 30）；無折扣填 0。',
-      '5. 所有金額必須為純數字（不要帶 $ 符號）。'
+      '2. 若有茶位費、打包費、加錢轉凍飲（例如 $3）等收費項目，請單獨列為一個項目。',
+      '3. 價錢為 $0 / $0.00 嘅免費口味附註（例如「L少甜」「L少冰」「L中辣」「L拉麵」「L小甜小冰」「LT $0.00」等）請勿單獨列作 item，可直接忽略或附註喺所屬主菜名稱括號內。',
+      '4. 若單據有「加一」或「10% Service Charge」，serviceChargeRate 填 10；沒有則填 0。',
+      '5. discountAmount 必須只填真正嘅「折扣 / Discount / 優惠 / 現金券 / 減免」正數金額（例如減 $30 填 30）；無折扣一律填 0。⚠️ 切勿將「八達通餘額 / 餘額 / 找贖 / 實收 / 扣除金額 / 現金付款 / Balance / Change / Tendered」誤當作 discountAmount！',
+      '6. totalAmount 填單據嘅「合計 / 總金額 / Total」（實付總額），切勿填八達通餘額或找贖。',
+      '7. 所有金額必須為純數字（不要帶 $ 符號）。'
     ].join('\n');
   }
 
@@ -938,8 +940,19 @@
         }
       }
 
-      applyOcrResultToDraft(parsed);
-      showOcrBanner(`單據識別完成（使用 ${usedModel}）！請核對項目名稱與價錢，然後點選「邊個食咗」。`);
+      const ocrFixes = applyOcrResultToDraft(parsed);
+      const fixNotes = [];
+      if (ocrFixes?.correctedFalseDiscount > 0) {
+        fixNotes.push(`已自動過濾誤讀嘅餘額／找贖數值 $${ocrFixes.correctedFalseDiscount.toFixed(1)}`);
+      }
+      if (ocrFixes?.correctedFalseSc) {
+        fixNotes.push('已自動修正免加一');
+      }
+      if (ocrFixes?.filteredZeroCount > 0) {
+        fixNotes.push(`已隱藏 ${ocrFixes.filteredZeroCount} 項 $0 附註`);
+      }
+      const fixSuffix = fixNotes.length > 0 ? `（${fixNotes.join('・')}）` : '';
+      showOcrBanner(`單據識別完成（使用 ${usedModel}）${fixSuffix}！請核對項目名稱與價錢，然後點選「邊個食咗」。`);
       showToast('AI 單據識別完成！');
     } catch (err) {
       console.error('OCR Error:', err);
@@ -948,7 +961,8 @@
   }
 
   function applyOcrResultToDraft(ocr) {
-    if (!ocr || typeof ocr !== 'object') return;
+    const fixes = { filteredZeroCount: 0, correctedFalseDiscount: 0, correctedFalseSc: false };
+    if (!ocr || typeof ocr !== 'object') return fixes;
     if (ocr.restaurantName) state.draft.restaurantName = String(ocr.restaurantName).trim();
     if (ocr.district) state.draft.district = String(ocr.district).trim();
     if (ocr.epay === 'yes' || ocr.epay === 'no') state.draft.epay = ocr.epay;
@@ -956,24 +970,18 @@
       state.draft.date = String(ocr.date);
     }
 
-    const scRate = Number(ocr.serviceChargeRate);
-    if (!isNaN(scRate) && scRate >= 0) {
-      state.draft.serviceChargeRate = scRate;
-    }
+    let scRate = Number(ocr.serviceChargeRate);
+    scRate = (!isNaN(scRate) && scRate >= 0) ? scRate : 0;
 
-    const discAmt = Math.abs(Number(ocr.discountAmount || 0));
-    if (!isNaN(discAmt) && discAmt > 0) {
-      state.draft.discountType = 'amount';
-      state.draft.discountValue = discAmt;
-    } else {
-      state.draft.discountValue = 0;
-    }
+    let discAmt = Math.abs(Number(ocr.discountAmount || 0));
+    discAmt = (!isNaN(discAmt) && discAmt > 0) ? round2(discAmt) : 0;
 
     const totalNum = Number(ocr.totalAmount);
-    state.draft.ocrDetectedTotal = !isNaN(totalNum) && totalNum > 0 ? round2(totalNum) : null;
+    const detectedTotal = !isNaN(totalNum) && totalNum > 0 ? round2(totalNum) : null;
+    state.draft.ocrDetectedTotal = detectedTotal;
 
     if (Array.isArray(ocr.items) && ocr.items.length > 0) {
-      state.draft.items = ocr.items.map((it) => {
+      const normalizedItems = ocr.items.map((it) => {
         const qty = Math.max(1, Number(it.qty) || 1);
         const unitPrice = Math.max(0, Number(it.unitPrice) || 0);
         return {
@@ -984,9 +992,49 @@
           diners: []
         };
       });
+      const paidItems = normalizedItems.filter((it) => it.unitPrice > 0);
+      if (paidItems.length > 0 && paidItems.length < normalizedItems.length) {
+        fixes.filteredZeroCount = normalizedItems.length - paidItems.length;
+        state.draft.items = paidItems;
+      } else {
+        state.draft.items = normalizedItems;
+      }
+    }
+
+    // 數學自動防呆核對：防止 AI 將「八達通餘額 / 找贖 / 實收」誤填為折扣，或無加一單據誤加 10%
+    if (detectedTotal !== null && Array.isArray(state.draft.items) && state.draft.items.length > 0) {
+      const subtotal = round2(state.draft.items.reduce((sum, it) => sum + round2(it.qty * it.unitPrice), 0));
+      if (subtotal > 0) {
+        const calcTotal = (rate, disc) => round2(Math.max(0, subtotal + round2((subtotal * rate) / 100) - disc));
+        const errCurrent = Math.abs(calcTotal(scRate, discAmt) - detectedTotal);
+        if (discAmt > 0) {
+          const errNoDisc = Math.abs(calcTotal(scRate, 0) - detectedTotal);
+          if (errNoDisc <= 0.5 && errCurrent > 1.0) {
+            fixes.correctedFalseDiscount = discAmt;
+            discAmt = 0;
+          }
+        }
+        if (scRate > 0) {
+          const errNow = Math.abs(calcTotal(scRate, discAmt) - detectedTotal);
+          const errNoSc = Math.abs(calcTotal(0, discAmt) - detectedTotal);
+          if (errNoSc <= 0.5 && errNow > 1.0) {
+            fixes.correctedFalseSc = true;
+            scRate = 0;
+          }
+        }
+      }
+    }
+
+    state.draft.serviceChargeRate = scRate;
+    if (discAmt > 0) {
+      state.draft.discountType = 'amount';
+      state.draft.discountValue = discAmt;
+    } else {
+      state.draft.discountValue = 0;
     }
 
     renderBillWorkspace();
+    return fixes;
   }
 
   function loadSimulatedOcrReceipt() {
